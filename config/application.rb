@@ -3,6 +3,7 @@
 require_relative 'boot'
 
 require 'rails'
+require 'uri'
 # Pick the frameworks you want:
 require 'active_model/railtie'
 require 'active_job/railtie'
@@ -23,6 +24,7 @@ Bundler.require(*Rails.groups)
 module ProductionReadyRailsApi
   class Application < Rails::Application
     config.load_defaults 7.2
+    config.active_record.schema_format = :sql
 
     # Configuration for the application, engines, and railties goes here.
     #
@@ -38,6 +40,7 @@ module ProductionReadyRailsApi
     config.api_only = true
     config.active_job.queue_adapter = :sidekiq
     config.time_zone = 'UTC'
+    config.x.auth.password_reset_url = ENV.fetch('PASSWORD_RESET_URL', 'http://localhost:3000/reset-password')
 
     config.generators do |generator|
       generator.test_framework :rspec,

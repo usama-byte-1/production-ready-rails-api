@@ -10,6 +10,18 @@ module Authentication
       raw
     end
 
+    def self.deliver(user)
+      raw = issue(user)
+      begin
+        PasswordResetMailer.with(email: user.email, token: raw).reset.deliver_now
+        true
+      rescue StandardError => e
+        invalidate(raw)
+        Rails.logger.error(event: 'password_reset_delivery_failed', error_class: e.class.name)
+        false
+      end
+    end
+
     def self.reset(raw_token, password)
       PasswordResetToken.transaction do
         token = lock_valid_token(raw_token)
@@ -19,10 +31,10 @@ module Authentication
 
     def self.lock_valid_token(raw_token)
       token = PasswordResetToken.find_by(token_digest: TokenIssuer.digest_token(raw_token))
-      raise TokenIssuer::InvalidToken unless token && token.used_at.nil? && token.expires_at.future?
+      raise InvalidToken unless token && token.used_at.nil? && token.expires_at.future?
 
       token.lock!
-      raise TokenIssuer::InvalidToken if token.used_at || token.expires_at <= Time.current
+      raise InvalidToken if token.used_at || token.expires_at <= Time.current
 
       token
     end
@@ -35,6 +47,11 @@ module Authentication
         reset_token.update!(used_at: Time.current)
       end
     end
-    private_class_method :lock_valid_token, :apply_password_reset
+
+    def self.invalidate(raw_token)
+      token = PasswordResetToken.find_by(token_digest: TokenIssuer.digest_token(raw_token))
+      token&.update!(used_at: Time.current)
+    end
+    private_class_method :lock_valid_token, :apply_password_reset, :invalidate
   end
 end

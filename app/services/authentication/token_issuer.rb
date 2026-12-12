@@ -4,9 +4,15 @@ module Authentication
   class TokenIssuer
     ACCESS_TTL = 15.minutes
     REFRESH_TTL = 30.days
+    MAX_SESSION_LIFETIME_SECONDS = Integer(ENV.fetch('AUTH_MAX_SESSION_LIFETIME_SECONDS', 90.days.to_i.to_s), 10)
+    unless MAX_SESSION_LIFETIME_SECONDS.positive?
+      raise ArgumentError, 'AUTH_MAX_SESSION_LIFETIME_SECONDS must be positive'
+    end
+
+    MAX_SESSION_LIFETIME = MAX_SESSION_LIFETIME_SECONDS.seconds
 
     def self.issue(user)
-      session = user.sessions.create!
+      session = user.sessions.create!(expires_at: MAX_SESSION_LIFETIME.from_now)
       access_token, refresh_token = nil
 
       session.with_lock do
@@ -14,7 +20,7 @@ module Authentication
         _refresh_record, refresh_token = persist_refresh_token(session)
       end
 
-      response(access_token, refresh_token)
+      response(access_token, refresh_token, session)
     end
 
     def self.rotate(raw_refresh_token)
@@ -33,11 +39,15 @@ module Authentication
 
     def self.authenticate(raw_access_token)
       token = AccessToken.includes(:user, :session).find_by(token_digest: digest_token(raw_access_token))
-      return unless token && token.revoked_at.nil? && token.expires_at.future?
-      return if token.session.revoked_at || token.user.status != 'active'
+      return unless access_token_valid?(token)
 
       token.update!(last_used_at: Time.current)
       token.user
+    end
+
+    def self.access_token_valid?(token)
+      token && token.revoked_at.nil? && token.expires_at.future? && token.session.revoked_at.nil? &&
+        token.session.expires_at.future? && token.user.status == 'active'
     end
 
     def self.revoke_access(raw_access_token)
@@ -51,14 +61,16 @@ module Authentication
 
     def self.persist_access_token(session)
       raw = generate_token('at_')
+      expires_at = [ACCESS_TTL.from_now, session.expires_at].min
       session.access_tokens.create!(user: session.user, token_digest: digest_token(raw),
-                                    expires_at: ACCESS_TTL.from_now)
+                                    expires_at: expires_at)
       raw
     end
 
     def self.persist_refresh_token(session)
       raw = generate_token('rt_')
-      [session.refresh_tokens.create!(token_digest: digest_token(raw), expires_at: REFRESH_TTL.from_now), raw]
+      expires_at = [REFRESH_TTL.from_now, session.expires_at].min
+      [session.refresh_tokens.create!(token_digest: digest_token(raw), expires_at: expires_at), raw]
     end
 
     def self.find_refresh_token(raw_token)
@@ -84,19 +96,21 @@ module Authentication
     end
 
     def self.token_usable?(session, token)
-      session.revoked_at.nil? && token.consumed_at.nil? && token.revoked_at.nil? && token.expires_at.future?
+      session.revoked_at.nil? && session.expires_at.future? && token.consumed_at.nil? && token.revoked_at.nil? &&
+        token.expires_at.future?
     end
 
     def self.rotate_token(session, token)
-      token.update!(consumed_at: Time.current)
       access_token = persist_access_token(session)
       replacement, raw_refresh_token = persist_refresh_token(session)
-      token.update!(replaced_by: replacement)
-      response(access_token, raw_refresh_token)
+      token.update!(consumed_at: Time.current, replaced_by: replacement)
+      response(access_token, raw_refresh_token, session)
     end
 
-    def self.response(access_token, refresh_token)
-      { access_token: access_token, token_type: 'Bearer', expires_in: ACCESS_TTL.to_i, refresh_token: refresh_token }
+    def self.response(access_token, refresh_token, session)
+      access_expires_in = [ACCESS_TTL.to_i, (session.expires_at - Time.current).to_i].min
+      { access_token: access_token, token_type: 'Bearer', expires_in: access_expires_in,
+        refresh_token: refresh_token }
     end
 
     def self.revoke_session(session, reuse_detected: false)
@@ -109,7 +123,7 @@ module Authentication
     end
     private_class_method :persist_access_token, :persist_refresh_token, :response,
                          :find_refresh_token, :lock_token_family, :replay_detected?,
-                         :token_usable?, :rotate_token
+                         :token_usable?, :rotate_token, :access_token_valid?
   end
 
   class InvalidToken < StandardError; end

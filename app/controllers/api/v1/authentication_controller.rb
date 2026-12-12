@@ -4,18 +4,25 @@ module Api
   module V1
     class AuthenticationController < ApplicationController
       before_action :authenticate_bearer!, only: %i[me logout]
+      before_action :enforce_login_rate_limit, only: :login
+      before_action :enforce_password_reset_rate_limit, only: :request_password_reset
 
       def register
-        user = User.create!(email: params.require(:email), password: params.require(:password))
-        render json: Authentication::TokenIssuer.issue(user), status: :created
-      rescue ActiveRecord::RecordInvalid => e
-        render json: { error: 'invalid_request', details: e.record.errors.full_messages },
-               status: :unprocessable_content
+        credentials = User.transaction do
+          user = User.create!(email: params.require(:email), password: params.require(:password))
+          Authentication::TokenIssuer.issue(user)
+        end
+        render json: credentials, status: :created
+      rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique
+        render json: { error: 'registration_failed' }, status: :unprocessable_content
       end
 
       def login
-        user = User.find_by(email: params.require(:email).to_s.strip.downcase)
-        return invalid_credentials unless user&.authenticate(params.require(:password)) && user.status == 'active'
+        email = normalized_email
+        password = params.require(:password).to_s
+        user = User.find_by(email: email)
+        authenticated = user ? user.authenticate(password) : User.dummy_authenticate?(password)
+        return invalid_credentials unless authenticated && user&.status == 'active'
 
         render json: Authentication::TokenIssuer.issue(user), status: :ok
       end
@@ -38,9 +45,9 @@ module Api
 
       def request_password_reset
         user = User.find_by(email: params.require(:email).to_s.strip.downcase)
-        raw = Authentication::PasswordResets.issue(user) if user&.status == 'active'
-        # Delivery will be connected in the asynchronous-work milestone; never expose token in the response.
-        Rails.logger.info(event: 'password_reset_requested', user_id: user&.id, token_generated: raw.present?)
+        delivered = Authentication::PasswordResets.deliver(user) if user&.status == 'active'
+        Rails.logger.info(event: 'password_reset_requested', delivery_attempted: user&.status == 'active',
+                          delivered: delivered || false)
         render json: { status: 'accepted' }, status: :accepted
       end
 
@@ -57,6 +64,36 @@ module Api
       private
 
       attr_reader :current_user, :current_session_id
+
+      def normalized_email
+        params.require(:email).to_s.strip.downcase
+      end
+
+      def enforce_login_rate_limit
+        return if login_rate_limit_allowed?
+
+        rate_limited
+      end
+
+      def login_rate_limit_allowed?
+        email = normalized_email
+        ip_allowed = Authentication::RateLimiter.allowed?('login:ip', request.remote_ip, limit: 20, window: 15.minutes)
+        account_allowed = Authentication::RateLimiter.allowed?('login:account', email, limit: 8, window: 15.minutes)
+        ip_allowed && account_allowed
+      end
+
+      def enforce_password_reset_rate_limit
+        email = normalized_email
+        ip_allowed = Authentication::RateLimiter.allowed?('password-reset:ip', request.remote_ip,
+                                                          limit: 10, window: 15.minutes)
+        account_allowed = Authentication::RateLimiter.allowed?('password-reset:account', email,
+                                                               limit: 3, window: 1.hour)
+        rate_limited unless ip_allowed && account_allowed
+      end
+
+      def rate_limited
+        render json: { error: 'rate_limited' }, status: :too_many_requests
+      end
 
       def authenticate_bearer!
         scheme, token = request.headers['Authorization'].to_s.split(' ', 2)

@@ -1,13 +1,13 @@
 # SaaS API
 
-A production-oriented, multi-tenant Rails API. The foundation and the database
-security layer are implemented. HTTP authentication and tenant API endpoints are
-the next milestone.
+A production-oriented Rails API foundation with opaque-token authentication,
+password-reset delivery, and PostgreSQL tenant-isolation primitives. Organization
+and project HTTP endpoints are the next milestone.
 
 ## Stack
 
-- Ruby 3.1.4 and Rails 7.2
-- PostgreSQL 14+ with a restricted runtime role
+- Ruby 3.4.13 and Rails 8.1.4.1
+- PostgreSQL 18 with a restricted runtime role
 - Redis and Sidekiq
 - RSpec and RuboCop
 
@@ -46,6 +46,18 @@ bundle exec sidekiq -C config/sidekiq.yml
 Copy `.env.example` into your preferred local environment manager if desired. Do
 not commit `.env` or production credentials.
 
+Development and test use Action Mailer's in-memory `:test` delivery and do not
+need SMTP credentials. Inspect locally delivered mail with
+`ActionMailer::Base.deliveries` from a Rails console. Production uses SMTP and
+requires `APP_HOST` (unless `SMTP_DOMAIN` is set), an HTTPS `PASSWORD_RESET_URL`,
+`MAIL_FROM`, and `SMTP_ADDRESS`; set
+`SMTP_PORT`, `SMTP_DOMAIN`, `SMTP_USERNAME`, `SMTP_PASSWORD`, and
+`SMTP_AUTHENTICATION` for your provider.
+Use a trusted HTTPS frontend URL for `PASSWORD_RESET_URL`. Reset tokens are placed
+in the URL fragment so browsers do not send them in HTTP requests or referrer
+headers. Production rejects non-HTTPS reset URLs. The frontend must read the
+fragment and submit the token to `POST /api/v1/auth/password-reset/confirm`.
+
 `GET /health` returns a database-independent liveness response.
 
 ## Database security model
@@ -54,8 +66,8 @@ The role provisioning script creates:
 
 - `app_migrator`: schema migration role; never used to serve requests or jobs.
 - `app_runtime`: `NOBYPASSRLS`, non-owner role for Rails and Sidekiq.
-- `app_security_definer`: `NOLOGIN` role that owns narrowly scoped bootstrap
-  functions planned for the next milestone. It is never a connection role.
+- `app_security_definer`: `NOLOGIN`, `BYPASSRLS` role that owns narrowly scoped
+  bootstrap functions. It is never a connection role.
 
 The full RLS, bootstrap, authentication, and testing contract is documented in
 [docs/tenant-isolation-design.md](docs/tenant-isolation-design.md). The planned
@@ -66,14 +78,44 @@ milestones are in [docs/implementation-checklist.md](docs/implementation-checkli
 ```sh
 bundle exec rspec
 bundle exec rubocop
+bundle exec brakeman --no-pager
+bundle exec bundle-audit check --update
 ```
 
 GitHub Actions provisions PostgreSQL and Redis, creates the restricted roles,
 migrates as `app_migrator`, and runs tests as `app_runtime`.
 
+## Authentication security
+
+- Access tokens are opaque `at_` tokens containing 256 random bits, stored only
+  as HMAC-SHA256 digests, and expire after 15 minutes.
+- Refresh tokens are opaque `rt_` tokens stored as digests and rotated after use.
+  Each refresh is valid for at most 30 days and cannot outlive its session.
+- A session has a separate absolute lifetime, configurable in seconds with
+  `AUTH_MAX_SESSION_LIFETIME_SECONDS` (default 7,776,000 seconds / 90 days).
+  This limits stolen refresh-token exposure but requires users to authenticate
+  again after the cap, even when they have been actively using the service.
+- Password-reset tokens are single-use, stored as digests, and expire after 30
+  minutes. Delivery is synchronous: the raw token is sent to the mailer directly
+  and is not put in Sidekiq job arguments, API responses, or application logs.
+  This avoids leaving a bearer secret in Redis job data at the cost of SMTP
+  latency on the reset request.
+- Login is limited to 20 attempts per IP and 8 per normalized account per 15
+  minutes. Password-reset requests are limited to 10 per IP per 15 minutes and
+  3 per account per hour. Redis stores only HMAC-derived limiter keys. If Redis
+  is unavailable, authentication requests fail closed.
+- Login and reset responses use generic errors/statuses for unknown credentials.
+  Registration still distinguishes a successful account creation from a
+  duplicate/invalid request; fully concealing registration state requires an
+  email-verification onboarding flow.
+- Brakeman 8.1.1 and bundler-audit 0.9.3 are pinned in the bundle. Ruby 3.4 is
+  required by current Brakeman and Rails 8.1, and also moves the application off
+  the unsupported Ruby/Rails versions reported by the scanners.
+
 `bin/prepare_database` also hardens the selected application database: the runtime
 role may use the `public` schema but cannot create objects there, and future tables
-created by `app_migrator` receive only the runtime DML grants. Run it once per
+created by `app_migrator` receive only the runtime DML grants. It reapplies those
+grants to the application tables after a schema load. Run it once per
 application database; it deliberately never changes the shared `postgres` database.
 
 The current schema includes global identity/session/token tables plus organizations,
