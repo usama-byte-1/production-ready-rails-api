@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+: "${POSTGRES_USER:=app_migrator}"
+: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD for app_migrator.}"
+: "${POSTGRES_DB:=saas_api_development}"
+: "${POSTGRES_HOST:=127.0.0.1}"
+: "${POSTGRES_PORT:=5432}"
+
+export POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB POSTGRES_HOST POSTGRES_PORT
+
+bin/rails db:prepare
+
+PGPASSWORD="$POSTGRES_PASSWORD" psql \
+  --host="$POSTGRES_HOST" \
+  --port="$POSTGRES_PORT" \
+  --username="$POSTGRES_USER" \
+  --dbname="$POSTGRES_DB" \
+  --set=ON_ERROR_STOP=1 \
+  --file="$(dirname "$0")/../db/harden_runtime_schema.sql"

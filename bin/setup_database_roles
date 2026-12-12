@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+: "${POSTGRES_ADMIN_URL:?Set POSTGRES_ADMIN_URL to an administrator connection URL.}"
+: "${APP_MIGRATOR_PASSWORD:?Set APP_MIGRATOR_PASSWORD.}"
+: "${APP_RUNTIME_PASSWORD:?Set APP_RUNTIME_PASSWORD.}"
+
+psql "$POSTGRES_ADMIN_URL" \
+  --set=ON_ERROR_STOP=1 \
+  --set=app_migrator_password="$APP_MIGRATOR_PASSWORD" \
+  --set=app_runtime_password="$APP_RUNTIME_PASSWORD" \
+  --file="$(dirname "$0")/../db/setup_database_roles.sql"

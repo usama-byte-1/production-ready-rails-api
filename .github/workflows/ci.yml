@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      RAILS_ENV: test
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: saas_api_test
+      POSTGRES_PASSWORD: app_migrator_local
+      REDIS_URL: redis://127.0.0.1:6379/0
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          bundler-cache: true
+      - name: Create restricted database roles
+        env:
+          POSTGRES_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+          APP_MIGRATOR_PASSWORD: app_migrator_local
+          APP_RUNTIME_PASSWORD: app_runtime_local
+        run: bin/setup_database_roles
+      - name: Prepare schema as the migration role
+        env:
+          POSTGRES_USER: app_migrator
+        run: bin/prepare_database
+      - name: Run tests as the restricted runtime role
+        env:
+          POSTGRES_USER: app_runtime
+          POSTGRES_PASSWORD: app_runtime_local
+        run: bundle exec rspec
+      - name: Lint
+        run: bundle exec rubocop

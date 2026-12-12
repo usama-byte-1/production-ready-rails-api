@@ -1,0 +1,184 @@
+# Tenant isolation and bootstrap design
+
+This document is the implementation contract for Milestone 2. None of the tables,
+policies, or database functions below are present in Milestone 1.
+
+## Roles and trust boundaries
+
+`app_runtime` is the only role used by Rails web processes and Sidekiq. It is a
+non-owner `NOSUPERUSER NOBYPASSRLS NOINHERIT` role with only the privileges needed
+to use application tables and approved functions. It cannot alter policies,
+disable RLS, create objects in application schemas, or assume privileged roles.
+
+`app_migrator` owns application schema objects and is used only for migrations and
+controlled operational work. `app_security_definer` is a `NOLOGIN` role with the
+minimum table grants and `BYPASSRLS` necessary to own a small set of audited
+bootstrap functions. It cannot be assumed by `app_runtime`. Every such function
+uses static SQL, has a hardened `search_path` of `pg_catalog, app`, references
+application tables by fully-qualified name, and has `EXECUTE` revoked from
+`PUBLIC`. Only `app_runtime` receives execute permission.
+
+After each application database is created, `bin/prepare_database` revokes
+`CREATE` on its `public` schema from `PUBLIC`, grants `USAGE` only to
+`app_runtime`, and establishes migrator-owned default privileges for runtime DML.
+This is intentionally applied to the application database rather than a shared
+administrator database.
+
+The runtime role's RLS restriction is real database enforcement. Custom,
+transaction-local PostgreSQL settings are an additional defense against accidental
+application-level tenant-scope omissions; they are **not** a protection boundary
+against arbitrary SQL execution by a compromised runtime database connection. SQL
+injection must therefore be prevented with parameterized queries, minimal grants,
+no dynamic SQL in security-definer functions, dependency patching, and monitoring.
+
+## RLS policies
+
+All tenant-owned tables enable and force RLS. `organizations` is the sole table
+whose tenant key is its primary key:
+
+```sql
+ALTER TABLE public.organizations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.organizations FORCE ROW LEVEL SECURITY;
+
+CREATE POLICY organizations_tenant_scope ON public.organizations
+  USING (id = app.current_organization_id())
+  WITH CHECK (id = app.current_organization_id());
+```
+
+All other tenant-owned tables use their `organization_id` column:
+
+```sql
+CREATE POLICY projects_tenant_scope ON public.projects
+  USING (organization_id = app.current_organization_id())
+  WITH CHECK (organization_id = app.current_organization_id());
+```
+
+`app.current_organization_id()` reads a transaction-local setting and returns
+`NULL` when it is missing, empty, or not a valid UUID. `NULL` makes both `USING`
+and `WITH CHECK` fail, so absent or malformed context exposes zero rows and permits
+zero writes. There is no default organization ID and every tenant-owned
+`organization_id` is `NOT NULL` with a foreign key. The helper validates before
+casting rather than allowing a malformed custom setting to produce an unsafe query
+or an unhandled cast path.
+
+## User discovery and context activation
+
+Users cannot query `organizations` directly before an organization is active.
+After an access token is authenticated, Rails calls the narrowly scoped
+`app.list_accessible_organizations(user_id)` security-definer function. It returns
+only organizations for which that user has an `active` membership, limited to the
+organization ID, name, and slug needed for selection.
+
+For a tenant-scoped request, Rails opens the top-level database transaction and
+calls `app.activate_organization_context(user_id, organization_id)`. The function:
+
+1. verifies an active membership while bypassing normal tenant-table RLS only
+   inside the controlled function;
+2. sets `app.current_user_id`, `app.current_organization_id`, and
+   `app.context_kind = 'request'` with `set_config(..., true)`;
+3. raises when the membership does not exist or is not active.
+
+All tenant reads and writes then occur in that same transaction. The `true` flag
+makes settings transaction-local, so checkout reuse cannot leak a previous tenant
+into another request. Tenant data must not be queried before this function succeeds.
+
+## Organization creation
+
+Authenticated creation is performed only by
+`app.create_organization_with_owner(user_id, name, slug)`. In one transaction it:
+
+1. validates normalized name and slug;
+2. creates a UUID organization ID;
+3. sets that ID as the local tenant context;
+4. inserts the organization; and
+5. inserts the requesting user's `active` `owner` membership.
+
+It returns the organization identifier after both inserts succeed. Direct runtime
+inserts into `organizations` are not a supported bootstrap path. The function is
+owned by `app_security_definer`, has no dynamic SQL, and has execute permission only
+for `app_runtime`.
+
+## Invitation redemption
+
+An invitation recipient has no membership before redemption, so direct tenant
+access cannot be used. After authenticating a user, Rails computes the invitation
+token digest and calls `app.redeem_organization_invitation(user_id, token_digest)`.
+The controlled function locks the matching invitation row and atomically verifies:
+
+- the invitation is `pending`;
+- it has not expired or been revoked;
+- the authenticated user's verified, normalized email matches the invitation;
+- the token digest matches; and
+- it has not already been accepted.
+
+It creates or reactivates the membership as `active`, records `accepted_at`, changes
+the invitation status to `accepted`, and returns the organization ID. A concurrent
+second redemption waits on the row lock and then fails because the invitation is no
+longer pending. Raw invitation tokens are never persisted.
+
+## Authentication persistence and refresh safety
+
+Sessions are explicit. `access_tokens` and `refresh_tokens` both have a foreign key
+to `sessions`; a session is the refresh-token family.
+
+```text
+sessions(id, user_id, revoked_at, reuse_detected_at, created_at, updated_at)
+access_tokens(id, user_id, session_id, token_digest, expires_at, revoked_at, last_used_at)
+refresh_tokens(id, session_id, token_digest, consumed_at, expires_at, revoked_at, replaced_by_id)
+```
+
+Access tokens are `at_` plus 256 bits of random base64url data and expire after 15
+minutes. Refresh tokens use `rt_` plus the same entropy and normally expire after
+30 days. Only keyed digests are persisted.
+
+Refresh rotates under a transaction that locks both the presented refresh-token row
+and its session. The first request consumes that token and creates its replacement.
+A concurrent or later use of the consumed token marks the session revoked,
+records `reuse_detected_at`, and revokes its access tokens. This makes refresh-token
+replay detection transaction-safe. Password reset revokes every session, refresh
+token, and access token for that user.
+
+## Tenant integrity rules
+
+`memberships` has:
+
+```text
+UNIQUE (organization_id, user_id)
+UNIQUE (organization_id, id)
+CHECK (role IN ('owner', 'admin', 'member', 'viewer'))
+CHECK (state IN ('active', 'suspended', 'removed'))
+```
+
+`organization_invitations` has states `pending`, `accepted`, `revoked`, and
+`expired`; pending invitations expire after seven days. A partial unique index
+prevents duplicate pending invitations for the same normalized email and
+organization.
+
+Every tenant-to-tenant reference includes the organization ID. For example,
+`projects(organization_id, created_by_membership_id)` references
+`memberships(organization_id, id)`, relying on the second membership unique
+constraint. This prevents cross-organization references at the database layer.
+The same composite-FK pattern applies to invitations, audit actors, and future
+tenant-owned relationships. A deferred constraint trigger prevents removal or
+demotion of an organization's final active owner.
+
+## Jobs
+
+Every tenant Sidekiq job accepts an explicit `organization_id`. It begins a database
+transaction and calls a dedicated context-activation function before loading tenant
+records. The context uses `app.context_kind = 'job'`. Global jobs do not touch
+tenant-owned tables.
+
+Tenant jobs are idempotent through unique database keys and transactional state
+transitions. Sidekiq owns retries; application jobs do not layer Active Job
+`retry_on` on top. Transient errors use bounded Sidekiq retries (initially ten),
+permanent errors are logged and discarded, and exhausted work reaches the Dead set
+for alerting and controlled replay.
+
+## Required isolation tests
+
+RLS integration specs must connect as `app_runtime`, never as the migration role.
+They will prove that missing tenant context returns no rows and rejects writes;
+Organization A cannot read or modify Organization B; invalid/missing context
+activation fails; bootstrap functions cannot be called by ungranted roles; and job
+context cannot access a different organization.
