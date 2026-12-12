@@ -19,3 +19,5 @@ $$;
 
 ALTER ROLE app_migrator PASSWORD :'app_migrator_password';
 ALTER ROLE app_runtime PASSWORD :'app_runtime_password';
+
+GRANT app_security_definer TO app_migrator;

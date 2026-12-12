@@ -1,8 +1,8 @@
 # SaaS API
 
-A production-oriented, multi-tenant Rails API. The first milestone establishes the
-runtime foundation only; authentication and tenant-domain tables are intentionally
-not implemented yet.
+A production-oriented, multi-tenant Rails API. The foundation and the database
+security layer are implemented. HTTP authentication and tenant API endpoints are
+the next milestone.
 
 ## Stack
 
@@ -75,3 +75,8 @@ migrates as `app_migrator`, and runs tests as `app_runtime`.
 role may use the `public` schema but cannot create objects there, and future tables
 created by `app_migrator` receive only the runtime DML grants. Run it once per
 application database; it deliberately never changes the shared `postgres` database.
+
+The current schema includes global identity/session/token tables plus organizations,
+memberships, invitations, and projects. Tenant tables use `FORCE ROW LEVEL SECURITY`
+with fail-closed transaction-local organization context. The security model and
+bootstrap functions are described in [docs/tenant-isolation-design.md](docs/tenant-isolation-design.md).

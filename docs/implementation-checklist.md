@@ -13,13 +13,15 @@
 
 ## Milestone 2 — identity and database isolation
 
-- [ ] Create global users, sessions, opaque access-token, refresh-token, and reset-token schema
+- [x] Create global users, sessions, opaque access-token, refresh-token, and reset-token schema
 - [ ] Implement transactional refresh rotation and refresh-token reuse detection
-- [ ] Create organizations, memberships, invitations, and projects with constraints and indexes
-- [ ] Create the `app` schema and controlled security-definer bootstrap functions
-- [ ] Enable `FORCE ROW LEVEL SECURITY` and fail-closed policies on all tenant tables
-- [ ] Grant least privileges to `app_runtime`; test as that role
-- [ ] Add database-level organization-creation and invitation-redemption flows
+- [x] Create organizations, memberships, invitations, and projects with constraints and indexes
+- [x] Create the `app` schema and controlled security-definer bootstrap functions
+- [x] Enable `FORCE ROW LEVEL SECURITY` and fail-closed policies on all tenant tables
+- [x] Grant least privileges to `app_runtime`; test as that role
+- [x] Add database-level organization-creation and invitation-redemption flows
+- [x] Add integration tests for missing context, cross-tenant isolation, and bootstrap flows
+- [ ] Implement and test atomic refresh rotation and refresh-token reuse detection
 
 ## Milestone 3 — API and authorization vertical slice
 

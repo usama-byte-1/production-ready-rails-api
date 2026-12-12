@@ -18,8 +18,31 @@ Metrics/BlockLength:
     - "config/routes.rb"
     - "spec/**/*"
 
+Metrics/ClassLength:
+  Exclude:
+    - "db/migrate/**/*"
+
+Metrics/MethodLength:
+  Exclude:
+    - "db/migrate/**/*"
+
+Metrics/AbcSize:
+  Exclude:
+    - "db/migrate/**/*"
+
+Rails/SquishedSQLHeredocs:
+  Exclude:
+    - "db/migrate/**/*"
+
 RSpec/MultipleExpectations:
   Max: 5
+
+RSpec/ExampleLength:
+  Max: 45
+
+RSpec/DescribeClass:
+  Exclude:
+    - "spec/integration/**/*"
 
 Style/Documentation:
   Enabled: false
