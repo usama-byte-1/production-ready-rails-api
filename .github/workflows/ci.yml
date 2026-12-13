@@ -63,7 +63,7 @@ jobs:
           POSTGRES_PASSWORD: app_runtime_local
         run: bundle exec rspec
       - name: Lint
-        run: bundle exec rubocop
+        run: bundle exec rubocop --config .rubocop.yml
       - name: Zeitwerk
         run: RAILS_ENV=test bundle exec rails zeitwerk:check
       - name: Brakeman
