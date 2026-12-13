@@ -41,6 +41,7 @@ module ProductionReadyRailsApi
     config.active_job.queue_adapter = :sidekiq
     config.time_zone = 'UTC'
     config.x.auth.password_reset_url = ENV.fetch('PASSWORD_RESET_URL', 'http://localhost:3000/reset-password')
+    config.x.auth.email_verification_url = ENV.fetch('EMAIL_VERIFICATION_URL', 'http://localhost:3000/verify-email')
 
     config.generators do |generator|
       generator.test_framework :rspec,

@@ -1,8 +1,8 @@
 # SaaS API
 
 A production-oriented Rails API foundation with opaque-token authentication,
-password-reset delivery, and PostgreSQL tenant-isolation primitives. Organization
-and project HTTP endpoints are the next milestone.
+email verification, password-reset delivery, and PostgreSQL tenant-isolation
+primitives. Organization and project HTTP endpoints are the next milestone.
 
 ## Stack
 
@@ -49,14 +49,14 @@ not commit `.env` or production credentials.
 Development and test use Action Mailer's in-memory `:test` delivery and do not
 need SMTP credentials. Inspect locally delivered mail with
 `ActionMailer::Base.deliveries` from a Rails console. Production uses SMTP and
-requires `APP_HOST` (unless `SMTP_DOMAIN` is set), an HTTPS `PASSWORD_RESET_URL`,
-`MAIL_FROM`, and `SMTP_ADDRESS`; set
+requires `APP_HOST` (unless `SMTP_DOMAIN` is set), HTTPS `PASSWORD_RESET_URL` and
+`EMAIL_VERIFICATION_URL`, `MAIL_FROM`, and `SMTP_ADDRESS`; set
 `SMTP_PORT`, `SMTP_DOMAIN`, `SMTP_USERNAME`, `SMTP_PASSWORD`, and
 `SMTP_AUTHENTICATION` for your provider.
-Use a trusted HTTPS frontend URL for `PASSWORD_RESET_URL`. Reset tokens are placed
-in the URL fragment so browsers do not send them in HTTP requests or referrer
-headers. Production rejects non-HTTPS reset URLs. The frontend must read the
-fragment and submit the token to `POST /api/v1/auth/password-reset/confirm`.
+Use trusted frontend URLs for both mail links. Verification and reset tokens are
+placed in URL fragments so browsers do not send them in HTTP requests or referrer
+headers. Production rejects non-HTTPS URLs. The frontend must read the token and
+submit it to the corresponding confirmation endpoint.
 
 `GET /health` returns a database-independent liveness response.
 
@@ -100,14 +100,23 @@ migrates as `app_migrator`, and runs tests as `app_runtime`.
   and is not put in Sidekiq job arguments, API responses, or application logs.
   This avoids leaving a bearer secret in Redis job data at the cost of SMTP
   latency on the reset request.
+- Registration returns the same `202 {"status":"accepted"}` response for a new
+  email and an existing email, and it never returns credentials. New users remain
+  unable to log in until they confirm their address. Verification tokens are
+  cryptographically random, stored only as HMAC-SHA256 digests, expire after 24
+  hours, and are consumed once. A verification delivery job receives only a user
+  ID; it generates the raw token when performed and uses Sidekiq's retry policy
+  if delivery fails. Existing accounts are not modified by duplicate registration.
 - Login is limited to 20 attempts per IP and 8 per normalized account per 15
-  minutes. Password-reset requests are limited to 10 per IP per 15 minutes and
-  3 per account per hour. Redis stores only HMAC-derived limiter keys. If Redis
-  is unavailable, authentication requests fail closed.
-- Login and reset responses use generic errors/statuses for unknown credentials.
-  Registration still distinguishes a successful account creation from a
-  duplicate/invalid request; fully concealing registration state requires an
-  email-verification onboarding flow.
+  minutes. Registration and verification requests are limited to 10 per IP per
+  15 minutes and 3 per account per hour. Verification confirmation is limited to
+  20 per IP and 5 per token per 15 minutes. Password-reset requests are limited
+  to 10 per IP per 15 minutes and 3 per account per hour. Redis stores only
+  HMAC-derived limiter keys. If Redis is unavailable, authentication requests
+  fail closed.
+- Login, reset, registration, and verification-request responses use generic
+  errors/statuses for unknown credentials. Invalid registration input receives
+  a generic validation failure.
 - Brakeman 8.1.1 and bundler-audit 0.9.3 are pinned in the bundle. Ruby 3.4 is
   required by current Brakeman and Rails 8.1, and also moves the application off
   the unsupported Ruby/Rails versions reported by the scanners.
@@ -122,3 +131,6 @@ The current schema includes global identity/session/token tables plus organizati
 memberships, invitations, and projects. Tenant tables use `FORCE ROW LEVEL SECURITY`
 with fail-closed transaction-local organization context. The security model and
 bootstrap functions are described in [docs/tenant-isolation-design.md](docs/tenant-isolation-design.md).
+
+The registration and email-verification contract, rate limits, delivery handling,
+and endpoint behavior are detailed in [docs/authentication.md](docs/authentication.md).

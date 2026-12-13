@@ -7,6 +7,7 @@ class User < ApplicationRecord
 
   has_many :sessions, dependent: :delete_all
   has_many :password_reset_tokens, dependent: :delete_all
+  has_many :email_verification_tokens, dependent: :delete_all
 
   validates :email, presence: true, format: { with: URI::MailTo::EMAIL_REGEXP }, uniqueness: true
   validates :status, inclusion: { in: %w[active suspended inactive] }

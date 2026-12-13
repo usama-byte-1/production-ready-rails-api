@@ -7,7 +7,8 @@ GRANT USAGE ON SCHEMA public TO app_runtime;
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
   public.users, public.sessions, public.access_tokens, public.refresh_tokens,
-  public.password_reset_tokens, public.organizations, public.memberships,
+  public.password_reset_tokens, public.email_verification_tokens,
+  public.organizations, public.memberships,
   public.organization_invitations, public.projects
 TO app_runtime;
 

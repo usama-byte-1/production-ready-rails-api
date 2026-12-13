@@ -3,18 +3,17 @@
 module Api
   module V1
     class AuthenticationController < ApplicationController
+      include AuthenticationRateLimiting
+
       before_action :authenticate_bearer!, only: %i[me logout]
+      before_action :enforce_registration_rate_limit, only: :register
       before_action :enforce_login_rate_limit, only: :login
       before_action :enforce_password_reset_rate_limit, only: :request_password_reset
 
       def register
-        credentials = User.transaction do
-          user = User.create!(email: params.require(:email), password: params.require(:password))
-          Authentication::TokenIssuer.issue(user)
-        end
-        render json: credentials, status: :created
-      rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique
-        render json: { error: 'registration_failed' }, status: :unprocessable_content
+        register_user
+      rescue ActiveRecord::RecordNotUnique
+        accepted_registration
       end
 
       def login
@@ -22,7 +21,7 @@ module Api
         password = params.require(:password).to_s
         user = User.find_by(email: email)
         authenticated = user ? user.authenticate(password) : User.dummy_authenticate?(password)
-        return invalid_credentials unless authenticated && user&.status == 'active'
+        return invalid_credentials unless authenticated && user&.status == 'active' && user.email_verified_at?
 
         render json: Authentication::TokenIssuer.issue(user), status: :ok
       end
@@ -69,30 +68,31 @@ module Api
         params.require(:email).to_s.strip.downcase
       end
 
-      def enforce_login_rate_limit
-        return if login_rate_limit_allowed?
-
-        rate_limited
+      def accepted_registration
+        render json: { status: 'accepted' }, status: :accepted
       end
 
-      def login_rate_limit_allowed?
-        email = normalized_email
-        ip_allowed = Authentication::RateLimiter.allowed?('login:ip', request.remote_ip, limit: 20, window: 15.minutes)
-        account_allowed = Authentication::RateLimiter.allowed?('login:account', email, limit: 8, window: 15.minutes)
-        ip_allowed && account_allowed
+      def register_user
+        user = User.new(email: normalized_email, password: params.require(:password))
+        if user.save
+          enqueue_email_verification(user.id)
+          return accepted_registration
+        end
+        return accepted_registration if email_already_registered?(user)
+
+        render json: { error: 'registration_failed' }, status: :unprocessable_content
       end
 
-      def enforce_password_reset_rate_limit
-        email = normalized_email
-        ip_allowed = Authentication::RateLimiter.allowed?('password-reset:ip', request.remote_ip,
-                                                          limit: 10, window: 15.minutes)
-        account_allowed = Authentication::RateLimiter.allowed?('password-reset:account', email,
-                                                               limit: 3, window: 1.hour)
-        rate_limited unless ip_allowed && account_allowed
+      def email_already_registered?(user)
+        user.errors.of_kind?(:email, :taken)
       end
 
-      def rate_limited
-        render json: { error: 'rate_limited' }, status: :too_many_requests
+      def enqueue_email_verification(user_id)
+        EmailVerificationDeliveryJob.perform_later(user_id)
+        true
+      rescue StandardError => e
+        Rails.logger.error(event: 'email_verification_enqueue_failed', error_class: e.class.name)
+        false
       end
 
       def authenticate_bearer!

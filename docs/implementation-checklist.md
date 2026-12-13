@@ -23,6 +23,9 @@
 - [x] Pin Brakeman and bundler-audit versions compatible with the supported Ruby runtime
 - [x] Upgrade the unsupported Ruby/Rails baseline to patched Ruby 3.4 and Rails 8.1
 - [x] Update authentication configuration and security documentation
+- [x] Conceal registration account existence with generic accepted responses
+- [x] Require one-time email verification before issuing authentication tokens
+- [x] Rate-limit registration, verification delivery, and verification confirmation
 
 ## Milestone 3 — identity and database isolation
 

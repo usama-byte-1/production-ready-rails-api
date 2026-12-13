@@ -12,6 +12,8 @@ module Authentication
     MAX_SESSION_LIFETIME = MAX_SESSION_LIFETIME_SECONDS.seconds
 
     def self.issue(user)
+      raise UnverifiedUser unless user.status == 'active' && user.email_verified_at?
+
       session = user.sessions.create!(expires_at: MAX_SESSION_LIFETIME.from_now)
       access_token, refresh_token = nil
 
@@ -39,15 +41,10 @@ module Authentication
 
     def self.authenticate(raw_access_token)
       token = AccessToken.includes(:user, :session).find_by(token_digest: digest_token(raw_access_token))
-      return unless access_token_valid?(token)
+      return unless token&.usable?
 
       token.update!(last_used_at: Time.current)
       token.user
-    end
-
-    def self.access_token_valid?(token)
-      token && token.revoked_at.nil? && token.expires_at.future? && token.session.revoked_at.nil? &&
-        token.session.expires_at.future? && token.user.status == 'active'
     end
 
     def self.revoke_access(raw_access_token)
@@ -97,7 +94,7 @@ module Authentication
 
     def self.token_usable?(session, token)
       session.revoked_at.nil? && session.expires_at.future? && token.consumed_at.nil? && token.revoked_at.nil? &&
-        token.expires_at.future?
+        token.expires_at.future? && session.user.status == 'active' && session.user.email_verified_at?
     end
 
     def self.rotate_token(session, token)
@@ -123,8 +120,9 @@ module Authentication
     end
     private_class_method :persist_access_token, :persist_refresh_token, :response,
                          :find_refresh_token, :lock_token_family, :replay_detected?,
-                         :token_usable?, :rotate_token, :access_token_valid?
+                         :token_usable?, :rotate_token
   end
 
   class InvalidToken < StandardError; end
+  class UnverifiedUser < StandardError; end
 end

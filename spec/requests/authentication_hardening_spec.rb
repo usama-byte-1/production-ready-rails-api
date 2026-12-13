@@ -36,23 +36,26 @@ RSpec.describe 'Authentication hardening API', type: :request do
     expect(responses.uniq).to eq([[202, { 'status' => 'accepted' }]])
   end
 
-  it 'keeps duplicate-registration errors generic and never logs credentials or issued tokens' do
+  it 'returns the generic registration response for duplicate addresses without changing credentials' do
     email = "registration-#{SecureRandom.hex(4)}@example.test"
-    password = "private-password-#{SecureRandom.hex(4)}"
+    original_password = "existing-password-#{SecureRandom.hex(4)}"
+    duplicate_password = "different-password-#{SecureRandom.hex(4)}"
+    user = create_user('existing-registration', password: original_password)
+    user.update!(email: email)
     log_output = StringIO.new
     previous_logger = Rails.logger
     Rails.logger = Logger.new(log_output)
+    allow(EmailVerificationDeliveryJob).to receive(:perform_later)
 
-    post '/api/v1/auth/register', params: { email: email, password: password }
-    credentials = response.parsed_body
-    expect(response).to have_http_status(:created)
+    post '/api/v1/auth/register', params: { email: email, password: duplicate_password }
+    duplicate_response = [response.status, response.parsed_body]
 
-    post '/api/v1/auth/register', params: { email: email, password: password }
-    expect(response).to have_http_status(:unprocessable_content)
-    expect(response.parsed_body).to eq('error' => 'registration_failed')
-    expect(response.body).not_to include(email, password)
-    expect(log_output.string).not_to include(password, credentials.fetch('access_token'),
-                                             credentials.fetch('refresh_token'))
+    post '/api/v1/auth/register', params: { email: email, password: original_password }
+    expect([duplicate_response, response.status, response.parsed_body]).to eq(
+      [[202, { 'status' => 'accepted' }], 202, { 'status' => 'accepted' }]
+    )
+    expect_duplicate_registration_not_to_change_credentials(user, [original_password, duplicate_password],
+                                                            [email, response.body], log_output.string)
   ensure
     Rails.logger = previous_logger if previous_logger
   end
@@ -343,12 +346,26 @@ RSpec.describe 'Authentication hardening API', type: :request do
 
   private
 
-  def create_user(prefix, status: 'active')
-    User.create!(email: "#{prefix}-#{SecureRandom.hex(4)}@example.test", password: 'correct horse battery',
-                 status: status)
+  def create_user(prefix, status: 'active', password: 'correct horse battery')
+    User.create!(email: "#{prefix}-#{SecureRandom.hex(4)}@example.test", password: password,
+                 status: status, email_verified_at: Time.current)
   end
 
   def unique_ip
-    "198.18.#{SecureRandom.random_number(256)}.#{SecureRandom.random_number(254) + 1}"
+    "10.#{SecureRandom.random_number(256)}.#{SecureRandom.random_number(256)}.#{SecureRandom.random_number(254) + 1}"
+  end
+
+  def expect_duplicate_registration_not_to_change_credentials(user, passwords, response_values, log_output)
+    email, response_body = response_values
+    duplicate_password = passwords.last
+    response_exposed_secret = response_body.include?(email) || response_body.include?(duplicate_password)
+    logs_exposed_secret = passwords.any? { |password| log_output.include?(password) }
+    expect([response_exposed_secret, logs_exposed_secret] + duplicate_registration_state(user, passwords))
+      .to eq([false, false, true, false, true])
+  end
+
+  def duplicate_registration_state(user, passwords)
+    original_password, duplicate_password = passwords
+    [!!user.reload.authenticate(original_password), !!user.authenticate(duplicate_password), user.sessions.empty?]
   end
 end

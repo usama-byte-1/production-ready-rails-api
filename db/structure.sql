@@ -282,6 +282,22 @@ CREATE TABLE public.ar_internal_metadata (
 
 
 --
+-- Name: email_verification_tokens; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.email_verification_tokens (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    user_id uuid NOT NULL,
+    token_digest bytea NOT NULL,
+    expires_at timestamp(6) without time zone NOT NULL,
+    used_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    CONSTRAINT email_verification_tokens_digest_length CHECK ((octet_length(token_digest) = 32))
+);
+
+
+--
 -- Name: memberships; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -456,6 +472,14 @@ ALTER TABLE ONLY public.ar_internal_metadata
 
 
 --
+-- Name: email_verification_tokens email_verification_tokens_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_verification_tokens
+    ADD CONSTRAINT email_verification_tokens_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: memberships memberships_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -553,6 +577,20 @@ CREATE INDEX index_access_tokens_on_user_id ON public.access_tokens USING btree 
 --
 
 CREATE INDEX index_access_tokens_on_user_id_and_expires_at ON public.access_tokens USING btree (user_id, expires_at);
+
+
+--
+-- Name: index_email_verification_tokens_on_token_digest; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_email_verification_tokens_on_token_digest ON public.email_verification_tokens USING btree (token_digest);
+
+
+--
+-- Name: index_email_verification_tokens_on_user_id_and_expires_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_email_verification_tokens_on_user_id_and_expires_at ON public.email_verification_tokens USING btree (user_id, expires_at);
 
 
 --
@@ -770,6 +808,14 @@ ALTER TABLE ONLY public.organization_invitations
 
 
 --
+-- Name: email_verification_tokens fk_rails_37a6b0cc74; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_verification_tokens
+    ADD CONSTRAINT fk_rails_37a6b0cc74 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: memberships fk_rails_64267aab58; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -892,6 +938,7 @@ CREATE POLICY projects_tenant_scope ON public.projects USING ((organization_id =
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20261213000002'),
 ('20261213000001'),
 ('20261213000000'),
 ('20261212000001'),
