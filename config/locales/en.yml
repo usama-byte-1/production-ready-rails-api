@@ -31,3 +31,8 @@
 
 en:
   hello: "Hello world"
+  mailers:
+    email_verification:
+      subject: Verify your email address
+    password_reset:
+      subject: Reset your password

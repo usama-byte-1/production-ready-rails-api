@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: ['**']
 
 permissions:
   contents: read
@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:18
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -63,4 +63,12 @@ jobs:
           POSTGRES_PASSWORD: app_runtime_local
         run: bundle exec rspec
       - name: Lint
-        run: bundle exec rubocop
+        run: |
+          git ls-files -z -- '*.rb' '*.rake' 'Rakefile' 'Gemfile' 'config.ru' \
+            | xargs -0 bundle exec rubocop --config .rubocop.yml
+      - name: Zeitwerk
+        run: RAILS_ENV=test bundle exec rails zeitwerk:check
+      - name: Brakeman
+        run: bundle exec brakeman --no-pager
+      - name: Audit gem advisories
+        run: bundle exec bundle-audit check --update

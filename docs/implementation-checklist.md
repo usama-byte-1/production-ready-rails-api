@@ -11,27 +11,40 @@
 - [x] Local database-role provisioning script and instructions
 - [x] RLS/bootstrap implementation contract documented
 
-## Milestone 2 — identity and database isolation
+## Milestone 2 — authentication hardening
 
 - [x] Create global users, sessions, opaque access-token, refresh-token, and reset-token schema
-- [ ] Implement transactional refresh rotation and refresh-token reuse detection
+- [x] Implement transactional refresh rotation, replay detection, and session-family revocation
+- [x] Deliver password-reset links through configurable SMTP without exposing tokens in responses or logs
+- [x] Add Redis-backed IP and account throttling for login and password-reset requests
+- [x] Enforce a configurable absolute session lifetime separate from rolling refresh expiration
+- [x] Enforce same-session refresh replacement and valid token-state constraints in PostgreSQL
+- [x] Add refresh and password-reset concurrency, rollback, expiry, replay, and database-integrity tests
+- [x] Pin Brakeman and bundler-audit versions compatible with the supported Ruby runtime
+- [x] Upgrade the unsupported Ruby/Rails baseline to patched Ruby 3.4 and Rails 8.1
+- [x] Update authentication configuration and security documentation
+- [x] Conceal registration account existence with generic accepted responses
+- [x] Require one-time email verification before issuing authentication tokens
+- [x] Rate-limit registration, verification delivery, and verification confirmation
+
+## Milestone 3 — identity and database isolation
+
 - [x] Create organizations, memberships, invitations, and projects with constraints and indexes
 - [x] Create the `app` schema and controlled security-definer bootstrap functions
 - [x] Enable `FORCE ROW LEVEL SECURITY` and fail-closed policies on all tenant tables
 - [x] Grant least privileges to `app_runtime`; test as that role
 - [x] Add database-level organization-creation and invitation-redemption flows
 - [x] Add integration tests for missing context, cross-tenant isolation, and bootstrap flows
-- [ ] Implement and test atomic refresh rotation and refresh-token reuse detection
 
-## Milestone 3 — API and authorization vertical slice
+## Milestone 4 — API and authorization vertical slice
 
-- [ ] Implement opaque bearer authentication and password reset
+- [x] Implement opaque bearer authentication and password reset
 - [ ] Implement organization discovery, selection, membership management, and invitations
 - [ ] Implement Pundit policies and tenant-scoped project CRUD
 - [ ] Add consistent API errors, pagination, filtering, and request IDs
 - [ ] Write request, policy, database-constraint, and RLS integration specs
 
-## Milestone 4 — asynchronous work and hardening
+## Milestone 5 — asynchronous work and hardening
 
 - [ ] Add tenant-aware, idempotent Sidekiq jobs and invitation delivery
 - [ ] Add structured logging, monitoring hooks, and Dead-set procedures
