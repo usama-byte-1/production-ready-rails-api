@@ -4,8 +4,11 @@ module Api
   module V1
     class AuthenticationController < ApplicationController
       include AuthenticationRateLimiting
+      include AuthenticatedBearer
 
-      around_action :authenticate_bearer!, only: %i[me logout]
+      skip_around_action :authenticate_bearer!, only: %i[
+        register login refresh request_password_reset reset_password
+      ]
       before_action :enforce_registration_rate_limit, only: :register
       before_action :enforce_login_rate_limit, only: :login
       before_action :enforce_password_reset_rate_limit, only: :request_password_reset
@@ -93,18 +96,6 @@ module Api
       rescue StandardError => e
         Rails.logger.error(event: 'email_verification_enqueue_failed', error_class: e.class.name)
         false
-      end
-
-      def authenticate_bearer!(&)
-        scheme, token = request.headers['Authorization'].to_s.split(' ', 2)
-        user = Authentication::TokenIssuer.authenticate(token) if scheme == 'Bearer' && token
-        unless user
-          render json: { error: 'unauthorized' }, status: :unauthorized
-          return
-        end
-
-        @current_session_id = AccessToken.find_by(token_digest: Authentication::TokenIssuer.digest_token(token))&.session_id
-        TenantContext.with_authenticated_user(user, &)
       end
 
       def bearer_token

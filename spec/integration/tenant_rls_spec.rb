@@ -79,6 +79,59 @@ RSpec.describe 'PostgreSQL tenant isolation' do
     expect(connection.exec_params('SELECT id FROM organizations WHERE id = $1', [organization_id]).ntuples).to eq(1)
   end
 
+  it 'isolates organizations and memberships for app_runtime across tenant contexts' do
+    first_user_id = create_user
+    first_organization_id = create_organization(first_user_id, 'rls-first-org')
+    second_user_id = create_user
+    second_organization_id = create_organization(second_user_id, 'rls-second-org')
+    activate_context(first_user_id, first_organization_id)
+
+    expect(connection.exec('SELECT id FROM organizations').values.flatten).to eq([first_organization_id])
+    expect(connection.exec('SELECT user_id FROM memberships').values.flatten).to eq([first_user_id])
+    expect(connection.exec_params('SELECT id FROM organizations WHERE id = $1', [second_organization_id]).ntuples)
+      .to eq(0)
+    expect(connection.exec_params('SELECT id FROM memberships WHERE organization_id = $1', [second_organization_id])
+      .ntuples).to eq(0)
+    connection.exec('SAVEPOINT cross_tenant_membership_write')
+
+    expect do
+      connection.exec_params(
+        <<~SQL.squish,
+          INSERT INTO memberships (organization_id, user_id, role, state, created_at, updated_at)
+          VALUES ($1, $2, 'member', 'active', now(), now())
+        SQL
+        [second_organization_id, first_user_id]
+      )
+    end.to raise_error(PG::Error)
+
+    connection.exec('ROLLBACK TO SAVEPOINT cross_tenant_membership_write')
+  end
+
+  it 'hides archived organizations from discovery and activation without deleting membership history' do
+    user_id = create_user
+    organization_id = create_organization(user_id, 'archived-rls-org')
+    activate_context(user_id, organization_id)
+    second_user_id = create_user
+    connection.exec_params(
+      <<~SQL.squish,
+        INSERT INTO memberships (organization_id, user_id, role, state, created_at, updated_at)
+        VALUES ($1, $2, 'member', 'active', now(), now())
+      SQL
+      [organization_id, second_user_id]
+    )
+    connection.exec_params("UPDATE organizations SET status = 'archived' WHERE id = $1", [organization_id])
+
+    expect(connection.exec('SELECT count(*) FROM memberships').getvalue(0, 0)).to eq('2')
+    expect(connection.exec('SELECT * FROM app.list_accessible_organizations()').ntuples).to eq(0)
+    connection.exec('SAVEPOINT archived_organization_activation')
+
+    expect do
+      connection.exec_params('SELECT * FROM app.activate_organization_context($1)', [organization_id])
+    end.to raise_error(PG::InsufficientPrivilege)
+
+    connection.exec('ROLLBACK TO SAVEPOINT archived_organization_activation')
+  end
+
   it 'discovers organizations from the authenticated transaction context without a user argument' do
     user_id = create_user
     first_organization_id = create_organization(user_id, 'discovery-first')

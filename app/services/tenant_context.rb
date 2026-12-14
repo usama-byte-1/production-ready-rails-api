@@ -16,20 +16,30 @@ module TenantContext
     end
   end
 
-  def self.with_organization(organization_id, &block)
+  def self.with_organization(organization_id, &)
     raise UnauthenticatedUser unless Current.user
 
+    with_organization_context(organization_id, &)
+  rescue ActiveRecord::StatementInvalid => e
+    raise unless organization_access_denied?(e)
+
+    raise OrganizationAccessDenied
+  end
+
+  def self.with_organization_context(organization_id, &block)
     DatabaseScope.with do |connection|
       DatabaseScope.clear_organization(connection)
       membership = activate_organization(connection, organization_id)
       organization = Organization.find(membership.organization_id)
       Current.set(organization: organization, membership: membership, &block)
     end
-  rescue ActiveRecord::StatementInvalid => e
-    raise OrganizationAccessDenied if e.cause.is_a?(PG::InsufficientPrivilege)
-
-    raise
   end
+  private_class_method :with_organization_context
+
+  def self.organization_access_denied?(error)
+    error.cause.is_a?(PG::InsufficientPrivilege) || error.cause.is_a?(PG::InvalidTextRepresentation)
+  end
+  private_class_method :organization_access_denied?
 
   def self.accessible_organizations
     raise UnauthenticatedUser unless Current.user

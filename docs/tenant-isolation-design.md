@@ -1,9 +1,8 @@
 # Tenant isolation and bootstrap design
 
-This document records the tenant isolation design and the remaining application
-implementation contract. Milestone 1 established the PostgreSQL tenant tables,
-policies, and bootstrap functions; request integration and tenant APIs remain for
-later milestones.
+This document records the tenant isolation design and application contract.
+PostgreSQL tenant tables, policies, bootstrap functions, transaction-scoped Rails
+context, and organization and membership endpoints use the same database boundary.
 
 ## Roles and trust boundaries
 
@@ -117,6 +116,32 @@ the organization identifier after both inserts succeed. Direct runtime inserts i
 `organizations` are not a supported bootstrap path. The function is
 owned by `app_security_definer`, has no dynamic SQL, and has execute permission only
 for `app_runtime`.
+
+The organizations API calls this operation with the identity already established
+by bearer authentication. It does not take an owner ID or membership attributes
+from the request. Once creation succeeds, it activates the new organization before
+loading the response.
+
+## Organization and membership authorization
+
+Every scoped API route first activates the requested organization with
+`TenantContext`. The activation function verifies an active organization, active
+verified user, and active membership before any tenant-owned model query runs.
+Pundit then applies role rules at the request boundary, while RLS independently
+limits the rows visible to `app_runtime`.
+
+Owners can update organization settings and manage memberships. They use a separate
+ownership-transfer operation; direct role updates cannot assign `owner`. Admins can
+update settings and manage only member/viewer memberships, and can assign only those
+two roles. Members and viewers can read organization and membership information.
+Membership suspension and removal are state changes, not row deletion. PostgreSQL's
+last-active-owner trigger remains the final guard against removing or demoting the
+last active owner. Ownership transfer locks the organization row and promotes the
+target before demoting the current owner in one transaction.
+
+Owner deletion is a soft archive using the existing `archived` status. The database
+retains the organization and related rows for integrity, and activation and
+discovery exclude archived organizations.
 
 ## Invitation redemption
 

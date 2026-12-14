@@ -39,10 +39,14 @@
 ## Milestone 4 — API and authorization vertical slice
 
 - [x] Implement opaque bearer authentication and password reset
-- [ ] Implement organization discovery, selection, membership management, and invitations
-- [ ] Implement Pundit policies and tenant-scoped project CRUD
+- [x] Implement authenticated organization discovery, creation, settings, and details
+- [x] Implement membership read/update/suspend/remove APIs with role-based Pundit policies
+- [x] Add explicit transaction-safe ownership transfer and final-owner protection
+- [ ] Implement invitation management and redemption endpoints
+- [ ] Implement tenant-scoped project CRUD and project-specific Pundit policies
 - [ ] Add consistent API errors, pagination, filtering, and request IDs
-- [ ] Write request, policy, database-constraint, and RLS integration specs
+- [x] Write organization/membership request and policy specs plus app_runtime RLS coverage
+- [ ] Add project request, policy, database-constraint, and RLS integration specs
 
 ## Milestone 5 — asynchronous work and hardening
 

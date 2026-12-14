@@ -1,8 +1,9 @@
 # SaaS API
 
-A production-oriented Rails API foundation with opaque-token authentication,
-email verification, password-reset delivery, and PostgreSQL tenant-isolation
-primitives. Organization and project HTTP endpoints are the next milestone.
+A production-oriented Rails API with opaque-token authentication, email
+verification, password-reset delivery, PostgreSQL tenant isolation, and
+organization and membership management endpoints. Project HTTP endpoints are the
+next milestone.
 
 ## Stack
 
@@ -134,3 +135,43 @@ bootstrap functions are described in [docs/tenant-isolation-design.md](docs/tena
 
 The registration and email-verification contract, rate limits, delivery handling,
 and endpoint behavior are detailed in [docs/authentication.md](docs/authentication.md).
+
+## Organization and membership API
+
+All organization endpoints require a verified user's bearer access token.
+Organization discovery uses authenticated transaction-local context. Organization
+details, settings, and memberships are queried only after the requested organization
+has been activated through `TenantContext`. Unknown, inactive, suspended, or
+unauthorized organization memberships return `404 organization_not_found`.
+
+```text
+GET    /api/v1/organizations
+POST   /api/v1/organizations
+GET    /api/v1/organizations/:organization_id
+PATCH  /api/v1/organizations/:organization_id
+DELETE /api/v1/organizations/:organization_id
+GET    /api/v1/organizations/:organization_id/memberships
+GET    /api/v1/organizations/:organization_id/memberships/:id
+PATCH  /api/v1/organizations/:organization_id/memberships/:id
+DELETE /api/v1/organizations/:organization_id/memberships/:id
+POST   /api/v1/organizations/:organization_id/memberships/:id/transfer_ownership
+```
+
+Organization creation calls the existing database function that atomically inserts
+the organization and the authenticated user as its initial active owner. The API
+does not accept an owner user ID, membership user ID, role, plan, or organization
+status as creation input. Pundit checks each operation, and PostgreSQL RLS remains
+the independent row-isolation boundary.
+
+Owners can manage settings and memberships and explicitly transfer ownership. A
+transfer locks the organization row, promotes an active target membership, then
+demotes the current owner to admin in one transaction. The database owner trigger
+protects the final active owner during removals, suspensions, and demotions. Admins
+can update settings and manage member/viewer memberships but cannot grant admin or
+owner privileges. Members and viewers can read organization and membership
+information and cannot make changes. Membership removal changes the membership
+state to `removed`; it does not delete the row.
+
+Organization deletion is an owner-only soft archive that sets the existing
+organization status to `archived`. RLS and context activation then deny access while
+preserving related records and their foreign-key integrity.

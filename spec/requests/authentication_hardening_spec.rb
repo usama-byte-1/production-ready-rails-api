@@ -46,11 +46,12 @@ RSpec.describe 'Authentication hardening API', type: :request do
     previous_logger = Rails.logger
     Rails.logger = Logger.new(log_output)
     allow(EmailVerificationDeliveryJob).to receive(:perform_later)
+    ip = unique_ip
 
-    post '/api/v1/auth/register', params: { email: email, password: duplicate_password }
+    post '/api/v1/auth/register', params: { email: email, password: duplicate_password }, env: { 'REMOTE_ADDR' => ip }
     duplicate_response = [response.status, response.parsed_body]
 
-    post '/api/v1/auth/register', params: { email: email, password: original_password }
+    post '/api/v1/auth/register', params: { email: email, password: original_password }, env: { 'REMOTE_ADDR' => ip }
     expect([duplicate_response, response.status, response.parsed_body]).to eq(
       [[202, { 'status' => 'accepted' }], 202, { 'status' => 'accepted' }]
     )
