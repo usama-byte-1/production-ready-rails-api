@@ -73,22 +73,33 @@ It then calls the narrowly scoped, no-argument
 the authenticated user from transaction-local context and returns only active
 organizations for which that user has an `active` membership, limited to the
 organization ID, name, and slug needed for selection. It must not accept an arbitrary
-user ID supplied by the caller. The current database function still takes a user ID;
-Milestone 2 must replace that signature and update its grants and tests before the
-request path uses it.
+user ID supplied by the caller.
 
 For a tenant-scoped request, Rails opens the top-level database transaction and
-calls `app.activate_organization_context(user_id, organization_id)`. The function:
+calls `app.activate_organization_context(organization_id)`. The function derives
+the user through `app.current_user_id()` from transaction-local authenticated-user
+context and:
 
-1. verifies an active membership while bypassing normal tenant-table RLS only
+1. verifies the user is active and email-verified, the organization is active, and
+   the user's membership is active while bypassing normal tenant-table RLS only
    inside the controlled function;
-2. sets `app.current_user_id`, `app.current_organization_id`, and
-   `app.context_kind = 'request'` with `set_config(..., true)`;
-3. raises when the membership does not exist or is not active.
+2. sets `app.current_organization_id` and `app.context_kind = 'request'` with
+   `set_config(..., true)`; and
+3. returns the authenticated user's membership identity, role, and state.
 
 All tenant reads and writes then occur in that same transaction. The `true` flag
 makes settings transaction-local, so checkout reuse cannot leak a previous tenant
-into another request. Tenant data must not be queried before this function succeeds.
+into another request. Rails stores the authenticated user in `Current.user` after
+token validation; organization and membership are set only for the scoped block and
+all `Current` attributes reset at request completion. Tenant data must not be queried
+before this function succeeds.
+
+`TenantContext` owns these scopes. It uses a `requires_new` Active Record transaction
+so a request scope nests safely in transactional tests and caller transactions. It
+captures prior GUC values, clears stale values before starting, and restores the
+previous values in `ensure`; at the end of a top-level scope it also issues `RESET`
+for each custom setting on the checked-out connection. This explicit cleanup covers
+savepoint release, rollback, exceptions, and connection-pool reuse.
 
 ## Organization creation
 

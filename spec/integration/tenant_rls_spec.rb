@@ -79,10 +79,58 @@ RSpec.describe 'PostgreSQL tenant isolation' do
     expect(connection.exec_params('SELECT id FROM organizations WHERE id = $1', [organization_id]).ntuples).to eq(1)
   end
 
+  it 'discovers organizations from the authenticated transaction context without a user argument' do
+    user_id = create_user
+    first_organization_id = create_organization(user_id, 'discovery-first')
+    second_organization_id = create_organization(user_id, 'discovery-second')
+    connection.exec('RESET app.current_user_id')
+
+    expect(connection.exec('SELECT * FROM app.list_accessible_organizations()').ntuples).to eq(0)
+    connection.exec_params("SELECT set_config('app.current_user_id', $1, true)", [user_id])
+    organizations = connection.exec('SELECT * FROM app.list_accessible_organizations()').map { |row| row.fetch('id') }
+
+    expect(organizations).to contain_exactly(first_organization_id, second_organization_id)
+    expect do
+      connection.exec_params('SELECT * FROM app.list_accessible_organizations($1)', [user_id])
+    end.to raise_error(PG::UndefinedFunction)
+  end
+
+  it 'activates only active memberships and returns their membership details' do
+    owner_id = create_user
+    organization_id = create_organization(owner_id, 'membership-context')
+    member_id = create_user
+    activate_context(owner_id, organization_id)
+    membership_id = connection.exec_params(
+      <<~SQL.squish,
+        INSERT INTO memberships (organization_id, user_id, role, state, created_at, updated_at)
+        VALUES ($1, $2, 'member', 'active', now(), now())
+        RETURNING id
+      SQL
+      [organization_id, member_id]
+    ).getvalue(0, 0)
+
+    result = activate_context(member_id, organization_id).first
+    expect(result.values_at('membership_id', 'organization_id', 'user_id', 'membership_role', 'membership_state'))
+      .to eq([membership_id, organization_id, member_id, 'member', 'active'])
+
+    connection.exec_params("UPDATE memberships SET state = 'suspended' WHERE id = $1", [membership_id])
+    connection.exec('SAVEPOINT suspended_membership_activation')
+    expect { activate_context(member_id, organization_id) }
+      .to raise_error(PG::InsufficientPrivilege, /active organization membership is required/)
+    connection.exec('ROLLBACK TO SAVEPOINT suspended_membership_activation')
+
+    connection.exec_params("UPDATE memberships SET state = 'removed' WHERE id = $1", [membership_id])
+    connection.exec('SAVEPOINT removed_membership_activation')
+    expect { activate_context(member_id, organization_id) }
+      .to raise_error(PG::InsufficientPrivilege, /active organization membership is required/)
+    connection.exec('ROLLBACK TO SAVEPOINT removed_membership_activation')
+  end
+
   it 'requires an active organization before activating its tenant context' do
     user_id = create_user
     organization_id = create_organization(user_id, 'inactive-org')
     connection.exec_params("UPDATE organizations SET status = 'suspended' WHERE id = $1", [organization_id])
+    connection.exec('RESET app.current_organization_id')
     connection.exec('SAVEPOINT inactive_organization_context')
 
     expect do
@@ -90,8 +138,7 @@ RSpec.describe 'PostgreSQL tenant isolation' do
     end.to raise_error(PG::Error, /active organization membership is required/)
 
     connection.exec('ROLLBACK TO SAVEPOINT inactive_organization_context')
-    expect(connection.exec('SELECT current_setting(\'app.current_organization_id\', true)').getvalue(0, 0))
-      .to eq(organization_id)
+    expect(connection.exec("SELECT current_setting('app.current_organization_id', true)").getvalue(0, 0)).to eq('')
   end
 
   it 'requires a verified active user to create an organization' do
@@ -256,7 +303,8 @@ RSpec.describe 'PostgreSQL tenant isolation' do
   end
 
   def activate_context(user_id, organization_id)
-    connection.exec_params('SELECT app.activate_organization_context($1, $2)', [user_id, organization_id])
+    connection.exec_params("SELECT set_config('app.current_user_id', $1, true)", [user_id])
+    connection.exec_params('SELECT * FROM app.activate_organization_context($1)', [organization_id])
   end
 
   def concurrently_remove_owners(owners, organization_id)
@@ -275,23 +323,40 @@ RSpec.describe 'PostgreSQL tenant isolation' do
 
   def remove_owner(user_id, organization_id, membership_id, ready, start)
     worker = runtime_connection
-    perform_owner_deletion(worker, [user_id, organization_id, membership_id], ready, start)
+    remove_owner_in_transaction(worker, [user_id, organization_id, membership_id], [ready, start])
   rescue PG::CheckViolation
     :protected
   rescue StandardError => e
+    ready << false if ready.empty?
     e
   ensure
     rollback_connection(worker)
     worker&.close
   end
 
-  def perform_owner_deletion(worker, owner_context, ready, start)
-    user_id, organization_id, membership_id = owner_context
+  def remove_owner_in_transaction(worker, owner, synchronization)
+    user_id, organization_id, membership_id = owner
+    ready, start = synchronization
     worker.exec('BEGIN')
-    worker.exec_params('SELECT app.activate_organization_context($1, $2)', [user_id, organization_id])
+    activate_context_on(worker, user_id, organization_id)
+    synchronize_owner_deletion(ready, start) do
+      worker.exec_params('DELETE FROM memberships WHERE id = $1', [membership_id])
+    end
+    commit_owner_deletion(worker)
+  end
+
+  def activate_context_on(db_connection, user_id, organization_id)
+    db_connection.exec_params("SELECT set_config('app.current_user_id', $1, true)", [user_id])
+    db_connection.exec_params('SELECT * FROM app.activate_organization_context($1)', [organization_id])
+  end
+
+  def synchronize_owner_deletion(ready, start)
     ready << true
     start.pop
-    worker.exec_params('DELETE FROM memberships WHERE id = $1', [membership_id])
+    yield
+  end
+
+  def commit_owner_deletion(worker)
     worker.exec('COMMIT')
     :removed
   end

@@ -56,31 +56,49 @@ $$;
 
 
 --
--- Name: activate_organization_context(uuid, uuid); Type: FUNCTION; Schema: app; Owner: -
+-- Name: activate_organization_context(uuid); Type: FUNCTION; Schema: app; Owner: -
 --
 
-CREATE FUNCTION app.activate_organization_context(p_user_id uuid, p_organization_id uuid) RETURNS void
+CREATE FUNCTION app.activate_organization_context(p_organization_id uuid) RETURNS TABLE(membership_id uuid, organization_id uuid, user_id uuid, membership_role text, membership_state text)
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'app'
     AS $$
+DECLARE
+  authenticated_user_id uuid := app.current_user_id();
+  selected_membership public.memberships%ROWTYPE;
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1
-    FROM public.memberships
-    INNER JOIN public.organizations
-      ON organizations.id = memberships.organization_id
-    WHERE memberships.user_id = p_user_id
-      AND memberships.organization_id = p_organization_id
-      AND memberships.state = 'active'
-      AND organizations.status = 'active'
-  ) THEN
+  IF authenticated_user_id IS NULL THEN
+    RAISE EXCEPTION 'authenticated user context is required'
+      USING ERRCODE = '42501';
+  END IF;
+
+  SELECT memberships.* INTO selected_membership
+  FROM public.memberships
+  INNER JOIN public.organizations
+    ON organizations.id = memberships.organization_id
+  INNER JOIN public.users
+    ON users.id = memberships.user_id
+  WHERE memberships.user_id = authenticated_user_id
+    AND memberships.organization_id = p_organization_id
+    AND memberships.state = 'active'
+    AND organizations.status = 'active'
+    AND users.status = 'active'
+    AND users.email_verified_at IS NOT NULL;
+
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'active organization membership is required'
       USING ERRCODE = '42501';
   END IF;
 
-  PERFORM set_config('app.current_user_id', p_user_id::text, true);
   PERFORM set_config('app.current_organization_id', p_organization_id::text, true);
   PERFORM set_config('app.context_kind', 'request', true);
+
+  RETURN QUERY SELECT
+    selected_membership.id,
+    selected_membership.organization_id,
+    selected_membership.user_id,
+    selected_membership.role::text,
+    selected_membership.state::text;
 END;
 $$;
 
@@ -152,6 +170,27 @@ $_$;
 
 
 --
+-- Name: current_user_id(); Type: FUNCTION; Schema: app; Owner: -
+--
+
+CREATE FUNCTION app.current_user_id() RETURNS uuid
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'app'
+    AS $_$
+DECLARE
+  configured_user_id text := current_setting('app.current_user_id', true);
+BEGIN
+  IF configured_user_id IS NULL
+    OR configured_user_id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+    RETURN NULL;
+  END IF;
+
+  RETURN configured_user_id::uuid;
+END;
+$_$;
+
+
+--
 -- Name: expire_stale_pending_invitations(); Type: FUNCTION; Schema: app; Owner: -
 --
 
@@ -173,10 +212,10 @@ $$;
 
 
 --
--- Name: list_accessible_organizations(uuid); Type: FUNCTION; Schema: app; Owner: -
+-- Name: list_accessible_organizations(); Type: FUNCTION; Schema: app; Owner: -
 --
 
-CREATE FUNCTION app.list_accessible_organizations(p_user_id uuid) RETURNS TABLE(id uuid, name text, slug text)
+CREATE FUNCTION app.list_accessible_organizations() RETURNS TABLE(id uuid, name text, slug text)
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'app'
     AS $$
@@ -184,9 +223,13 @@ CREATE FUNCTION app.list_accessible_organizations(p_user_id uuid) RETURNS TABLE(
   FROM public.organizations
   INNER JOIN public.memberships
     ON memberships.organization_id = organizations.id
-  WHERE memberships.user_id = p_user_id
+  INNER JOIN public.users
+    ON users.id = memberships.user_id
+  WHERE memberships.user_id = app.current_user_id()
     AND memberships.state = 'active'
     AND organizations.status = 'active'
+    AND users.status = 'active'
+    AND users.email_verified_at IS NOT NULL
   ORDER BY organizations.name, organizations.id;
 $$;
 
@@ -995,6 +1038,7 @@ CREATE POLICY projects_tenant_scope ON public.projects USING ((organization_id =
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20261215000000'),
 ('20261214000000'),
 ('20261213000002'),
 ('20261213000001'),

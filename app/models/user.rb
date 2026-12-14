@@ -6,6 +6,7 @@ class User < ApplicationRecord
   has_secure_password
 
   has_many :sessions, dependent: :delete_all
+  has_many :memberships, dependent: :restrict_with_exception
   has_many :password_reset_tokens, dependent: :delete_all
   has_many :email_verification_tokens, dependent: :delete_all
 
