@@ -67,9 +67,12 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1
     FROM public.memberships
-    WHERE user_id = p_user_id
-      AND organization_id = p_organization_id
-      AND state = 'active'
+    INNER JOIN public.organizations
+      ON organizations.id = memberships.organization_id
+    WHERE memberships.user_id = p_user_id
+      AND memberships.organization_id = p_organization_id
+      AND memberships.state = 'active'
+      AND organizations.status = 'active'
   ) THEN
     RAISE EXCEPTION 'active organization membership is required'
       USING ERRCODE = '42501';
@@ -95,8 +98,11 @@ DECLARE
   normalized_name text := btrim(p_name);
   normalized_slug text := lower(btrim(p_slug));
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM public.users WHERE id = p_user_id AND status = 'active') THEN
-    RAISE EXCEPTION 'an active user is required to create an organization'
+  IF NOT EXISTS (
+    SELECT 1 FROM public.users
+    WHERE id = p_user_id AND status = 'active' AND email_verified_at IS NOT NULL
+  ) THEN
+    RAISE EXCEPTION 'a verified active user is required to create an organization'
       USING ERRCODE = '42501';
   END IF;
 
@@ -146,6 +152,27 @@ $_$;
 
 
 --
+-- Name: expire_stale_pending_invitations(); Type: FUNCTION; Schema: app; Owner: -
+--
+
+CREATE FUNCTION app.expire_stale_pending_invitations() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'app'
+    AS $$
+BEGIN
+  UPDATE public.organization_invitations
+  SET status = 'expired', updated_at = clock_timestamp()
+  WHERE organization_id = NEW.organization_id
+    AND email = NEW.email
+    AND status = 'pending'
+    AND expires_at <= clock_timestamp();
+
+  RETURN NEW;
+END;
+$$;
+
+
+--
 -- Name: list_accessible_organizations(uuid); Type: FUNCTION; Schema: app; Owner: -
 --
 
@@ -173,16 +200,28 @@ CREATE FUNCTION app.prevent_last_active_owner_removal() RETURNS trigger
     SET search_path TO 'pg_catalog', 'app'
     AS $$
 BEGIN
-  IF OLD.role = 'owner' AND OLD.state = 'active'
-    AND (TG_OP = 'DELETE' OR NEW.role <> 'owner' OR NEW.state <> 'active')
-    AND NOT EXISTS (
-      SELECT 1
-      FROM public.memberships
-      WHERE organization_id = OLD.organization_id
-        AND id <> OLD.id
-        AND role = 'owner'
-        AND state = 'active'
-    ) THEN
+  IF OLD.role <> 'owner' OR OLD.state <> 'active' THEN
+    RETURN NULL;
+  END IF;
+
+  IF TG_OP <> 'DELETE' AND NEW.organization_id = OLD.organization_id
+    AND NEW.role = 'owner' AND NEW.state = 'active' THEN
+    RETURN NULL;
+  END IF;
+
+  PERFORM id
+  FROM public.organizations
+  WHERE id = OLD.organization_id
+  FOR UPDATE;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.memberships
+    WHERE organization_id = OLD.organization_id
+      AND id <> OLD.id
+      AND role = 'owner'
+      AND state = 'active'
+  ) THEN
     RAISE EXCEPTION 'an organization must retain at least one active owner'
       USING ERRCODE = '23514';
   END IF;
@@ -218,9 +257,19 @@ BEGIN
   WHERE token_digest = p_token_digest
   FOR UPDATE;
 
-  IF NOT FOUND
-    OR invitation.status <> 'pending'
-    OR invitation.expires_at <= clock_timestamp()
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'invitation cannot be redeemed'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF invitation.status = 'pending' AND invitation.expires_at <= clock_timestamp() THEN
+    UPDATE public.organization_invitations
+    SET status = 'expired', updated_at = clock_timestamp()
+    WHERE id = invitation.id;
+    RETURN NULL;
+  END IF;
+
+  IF invitation.status <> 'pending'
     OR invitation.revoked_at IS NOT NULL
     OR invitation.email <> user_email THEN
     RAISE EXCEPTION 'invitation cannot be redeemed'
@@ -335,6 +384,7 @@ CREATE TABLE public.organization_invitations (
     updated_at timestamp(6) without time zone NOT NULL,
     CONSTRAINT invitations_digest_length CHECK ((octet_length(token_digest) = 32)),
     CONSTRAINT invitations_email_normalized CHECK (((email)::text = lower((email)::text))),
+    CONSTRAINT invitations_lifecycle_timestamps_valid CHECK (((((status)::text = 'accepted'::text) AND (accepted_at IS NOT NULL) AND (revoked_at IS NULL)) OR (((status)::text = 'revoked'::text) AND (accepted_at IS NULL) AND (revoked_at IS NOT NULL)) OR (((status)::text = ANY ((ARRAY['pending'::character varying, 'expired'::character varying])::text[])) AND (accepted_at IS NULL) AND (revoked_at IS NULL)))),
     CONSTRAINT invitations_role_valid CHECK (((role)::text = ANY ((ARRAY['admin'::character varying, 'member'::character varying, 'viewer'::character varying])::text[]))),
     CONSTRAINT invitations_status_valid CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'accepted'::character varying, 'revoked'::character varying, 'expired'::character varying])::text[])))
 );
@@ -769,10 +819,17 @@ CREATE UNIQUE INDEX index_users_on_email ON public.users USING btree (email);
 
 
 --
+-- Name: organization_invitations expire_stale_pending_invitations; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER expire_stale_pending_invitations BEFORE INSERT ON public.organization_invitations FOR EACH ROW EXECUTE FUNCTION app.expire_stale_pending_invitations();
+
+
+--
 -- Name: memberships memberships_retain_active_owner; Type: TRIGGER; Schema: public; Owner: -
 --
 
-CREATE CONSTRAINT TRIGGER memberships_retain_active_owner AFTER DELETE OR UPDATE OF role, state ON public.memberships DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION app.prevent_last_active_owner_removal();
+CREATE CONSTRAINT TRIGGER memberships_retain_active_owner AFTER DELETE OR UPDATE OF organization_id, role, state ON public.memberships DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION app.prevent_last_active_owner_removal();
 
 
 --
@@ -938,6 +995,7 @@ CREATE POLICY projects_tenant_scope ON public.projects USING ((organization_id =
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20261214000000'),
 ('20261213000002'),
 ('20261213000001'),
 ('20261213000000'),

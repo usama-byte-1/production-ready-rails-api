@@ -28,6 +28,7 @@ ALTER FUNCTION app.activate_job_organization_context(uuid) OWNER TO app_security
 ALTER FUNCTION app.create_organization_with_owner(uuid, text, text) OWNER TO app_security_definer;
 ALTER FUNCTION app.redeem_organization_invitation(uuid, bytea) OWNER TO app_security_definer;
 ALTER FUNCTION app.prevent_last_active_owner_removal() OWNER TO app_security_definer;
+ALTER FUNCTION app.expire_stale_pending_invitations() OWNER TO app_security_definer;
 
 SET ROLE app_security_definer;
 REVOKE ALL ON FUNCTION app.list_accessible_organizations(uuid) FROM PUBLIC;
@@ -36,6 +37,7 @@ REVOKE ALL ON FUNCTION app.activate_job_organization_context(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION app.create_organization_with_owner(uuid, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION app.redeem_organization_invitation(uuid, bytea) FROM PUBLIC;
 REVOKE ALL ON FUNCTION app.prevent_last_active_owner_removal() FROM PUBLIC;
+REVOKE ALL ON FUNCTION app.expire_stale_pending_invitations() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.list_accessible_organizations(uuid) TO app_runtime;
 GRANT EXECUTE ON FUNCTION app.activate_organization_context(uuid, uuid) TO app_runtime;
 GRANT EXECUTE ON FUNCTION app.activate_job_organization_context(uuid) TO app_runtime;

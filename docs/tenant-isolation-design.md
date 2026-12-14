@@ -1,7 +1,9 @@
 # Tenant isolation and bootstrap design
 
-This document is the implementation contract for Milestone 2. None of the tables,
-policies, or database functions below are present in Milestone 1.
+This document records the tenant isolation design and the remaining application
+implementation contract. Milestone 1 established the PostgreSQL tenant tables,
+policies, and bootstrap functions; request integration and tenant APIs remain for
+later milestones.
 
 ## Roles and trust boundaries
 
@@ -64,10 +66,16 @@ or an unhandled cast path.
 ## User discovery and context activation
 
 Users cannot query `organizations` directly before an organization is active.
-After an access token is authenticated, Rails calls the narrowly scoped
-`app.list_accessible_organizations(user_id)` security-definer function. It returns
-only organizations for which that user has an `active` membership, limited to the
-organization ID, name, and slug needed for selection.
+After authenticating an access token, Rails opens a transaction and sets
+`app.current_user_id` from the verified token subject with transaction-local scope.
+It then calls the narrowly scoped, no-argument
+`app.list_accessible_organizations()` security-definer function. That function reads
+the authenticated user from transaction-local context and returns only active
+organizations for which that user has an `active` membership, limited to the
+organization ID, name, and slug needed for selection. It must not accept an arbitrary
+user ID supplied by the caller. The current database function still takes a user ID;
+Milestone 2 must replace that signature and update its grants and tests before the
+request path uses it.
 
 For a tenant-scoped request, Rails opens the top-level database transaction and
 calls `app.activate_organization_context(user_id, organization_id)`. The function:
@@ -93,8 +101,9 @@ Authenticated creation is performed only by
 4. inserts the organization; and
 5. inserts the requesting user's `active` `owner` membership.
 
-It returns the organization identifier after both inserts succeed. Direct runtime
-inserts into `organizations` are not a supported bootstrap path. The function is
+It also requires the user to be active and have a verified email address. It returns
+the organization identifier after both inserts succeed. Direct runtime inserts into
+`organizations` are not a supported bootstrap path. The function is
 owned by `app_security_definer`, has no dynamic SQL, and has execute permission only
 for `app_runtime`.
 
@@ -103,7 +112,8 @@ for `app_runtime`.
 An invitation recipient has no membership before redemption, so direct tenant
 access cannot be used. After authenticating a user, Rails computes the invitation
 token digest and calls `app.redeem_organization_invitation(user_id, token_digest)`.
-The controlled function locks the matching invitation row and atomically verifies:
+The controlled function locks the matching invitation row and atomically verifies
+that the user is active with a verified email address, then checks:
 
 - the invitation is `pending`;
 - it has not expired or been revoked;
@@ -114,7 +124,12 @@ The controlled function locks the matching invitation row and atomically verifie
 It creates or reactivates the membership as `active`, records `accepted_at`, changes
 the invitation status to `accepted`, and returns the organization ID. A concurrent
 second redemption waits on the row lock and then fails because the invitation is no
-longer pending. Raw invitation tokens are never persisted.
+longer pending. An expired pending invitation is changed to `expired` and redemption
+returns no organization; this update commits normally. A new invitation for the same
+organization and email expires any older stale pending invitation before insertion.
+Raw invitation tokens are never persisted. A database CHECK constraint requires
+`accepted_at` only for accepted invitations and `revoked_at` only for revoked ones;
+pending and expired invitations have neither timestamp.
 
 ## Authentication persistence and refresh safety
 
@@ -150,17 +165,20 @@ CHECK (state IN ('active', 'suspended', 'removed'))
 ```
 
 `organization_invitations` has states `pending`, `accepted`, `revoked`, and
-`expired`; pending invitations expire after seven days. A partial unique index
+`expired`; invitations carry an `expires_at` deadline. A partial unique index
 prevents duplicate pending invitations for the same normalized email and
-organization.
+organization. Expired pending rows are transitioned to `expired` during redemption
+or before a replacement invitation is inserted.
 
 Every tenant-to-tenant reference includes the organization ID. For example,
 `projects(organization_id, created_by_membership_id)` references
 `memberships(organization_id, id)`, relying on the second membership unique
 constraint. This prevents cross-organization references at the database layer.
 The same composite-FK pattern applies to invitations, audit actors, and future
-tenant-owned relationships. A deferred constraint trigger prevents removal or
-demotion of an organization's final active owner.
+tenant-owned relationships. A constraint trigger serializes active-owner removals
+on the organization row before checking that another active owner remains. This
+prevents concurrent removals from both observing another owner and leaving the
+organization without one.
 
 ## Jobs
 
