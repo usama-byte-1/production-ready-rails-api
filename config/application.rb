@@ -3,6 +3,7 @@
 require_relative 'boot'
 
 require 'rails'
+require 'logger'
 require 'uri'
 # Pick the frameworks you want:
 require 'active_model/railtie'
@@ -39,9 +40,12 @@ module ProductionReadyRailsApi
     # Skip views, helpers and assets when generating a new resource.
     config.api_only = true
     config.active_job.queue_adapter = :sidekiq
+    # Action Mailer's debug subscriber logs full message bodies, including secret links.
+    config.action_mailer.logger = Logger.new(IO::NULL)
     config.time_zone = 'UTC'
     config.x.auth.password_reset_url = ENV.fetch('PASSWORD_RESET_URL', 'http://localhost:3000/reset-password')
     config.x.auth.email_verification_url = ENV.fetch('EMAIL_VERIFICATION_URL', 'http://localhost:3000/verify-email')
+    config.x.auth.invitation_acceptance_url = ENV.fetch('INVITATION_ACCEPTANCE_URL', 'http://localhost:3000/accept-invitation')
 
     config.generators do |generator|
       generator.test_framework :rspec,

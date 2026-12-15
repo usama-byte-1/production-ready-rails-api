@@ -61,7 +61,7 @@ RSpec.describe 'Email verification API', type: :request do
     EmailVerificationToken.find_by!(token_digest: Authentication::TokenIssuer.digest_token(expired_token))
                           .update!(expires_at: 1.minute.ago)
 
-    post '/api/v1/auth/email-verification/confirm', params: { token: 'ev_invalid' },
+    post '/api/v1/auth/email-verification/confirm', params: { token: "ev_invalid-#{SecureRandom.uuid}" },
                                                     env: { 'REMOTE_ADDR' => unique_ip }
     expect(response).to have_http_status(:unprocessable_content)
     expect(response.parsed_body).to eq('error' => 'invalid_token')

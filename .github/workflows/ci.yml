@@ -61,6 +61,7 @@ jobs:
         env:
           POSTGRES_USER: app_runtime
           POSTGRES_PASSWORD: app_runtime_local
+          APP_MIGRATOR_PASSWORD: app_migrator_local
         run: bundle exec rspec
       - name: Lint
         run: |

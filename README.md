@@ -1,8 +1,8 @@
 # SaaS API
 
-A production-oriented Rails API foundation with opaque-token authentication,
-email verification, password-reset delivery, and PostgreSQL tenant-isolation
-primitives. Organization and project HTTP endpoints are the next milestone.
+A production-oriented Rails API with opaque-token authentication, email
+verification, password-reset delivery, PostgreSQL tenant isolation, and
+organization, membership, invitation, and project APIs.
 
 ## Stack
 
@@ -52,11 +52,23 @@ need SMTP credentials. Inspect locally delivered mail with
 requires `APP_HOST` (unless `SMTP_DOMAIN` is set), HTTPS `PASSWORD_RESET_URL` and
 `EMAIL_VERIFICATION_URL`, `MAIL_FROM`, and `SMTP_ADDRESS`; set
 `SMTP_PORT`, `SMTP_DOMAIN`, `SMTP_USERNAME`, `SMTP_PASSWORD`, and
-`SMTP_AUTHENTICATION` for your provider.
+`SMTP_AUTHENTICATION` for your provider. Invitation delivery uses the same SMTP
+configuration and `INVITATION_ACCEPTANCE_URL`.
 Use trusted frontend URLs for both mail links. Verification and reset tokens are
 placed in URL fragments so browsers do not send them in HTTP requests or referrer
 headers. Production rejects non-HTTPS URLs. The frontend must read the token and
 submit it to the corresponding confirmation endpoint.
+
+Sidekiq uses `SIDEKIQ_MAX_RETRIES` (10 by default) with its exponential retry
+schedule. Jobs that exhaust retries move to Sidekiq's Dead set for review and
+controlled replay. Development and test use the in-memory mail adapter. Job
+retry and failure handling are documented in
+[docs/tenant-isolation-design.md](docs/tenant-isolation-design.md#jobs).
+Enqueueing occurs after the database commit, so a process crash in that small
+window can leave an email undispatched. Pending invitations can be resent by an
+authorized organization manager, and users can request another verification email;
+those flows are the recovery path. Delivery dispatch is not backed by a
+transactional outbox.
 
 `GET /health` returns a database-independent liveness response.
 
@@ -134,3 +146,94 @@ bootstrap functions are described in [docs/tenant-isolation-design.md](docs/tena
 
 The registration and email-verification contract, rate limits, delivery handling,
 and endpoint behavior are detailed in [docs/authentication.md](docs/authentication.md).
+
+## Organization and membership API
+
+All organization endpoints require a verified user's bearer access token.
+Organization discovery uses authenticated transaction-local context. Organization
+details, settings, and memberships are queried only after the requested organization
+has been activated through `TenantContext`. Unknown, inactive, suspended, or
+unauthorized organization memberships return `404 organization_not_found`.
+
+```text
+GET    /api/v1/organizations
+POST   /api/v1/organizations
+GET    /api/v1/organizations/:organization_id
+PATCH  /api/v1/organizations/:organization_id
+DELETE /api/v1/organizations/:organization_id
+GET    /api/v1/organizations/:organization_id/memberships
+GET    /api/v1/organizations/:organization_id/memberships/:id
+PATCH  /api/v1/organizations/:organization_id/memberships/:id
+DELETE /api/v1/organizations/:organization_id/memberships/:id
+POST   /api/v1/organizations/:organization_id/memberships/:id/transfer_ownership
+GET    /api/v1/organizations/:organization_id/invitations
+POST   /api/v1/organizations/:organization_id/invitations
+GET    /api/v1/organizations/:organization_id/invitations/:id
+POST   /api/v1/organizations/:organization_id/invitations/:id/resend
+POST   /api/v1/organizations/:organization_id/invitations/:id/revoke
+POST   /api/v1/organization-invitations/accept
+GET    /api/v1/organizations/:organization_id/projects
+POST   /api/v1/organizations/:organization_id/projects
+GET    /api/v1/organizations/:organization_id/projects/:id
+PATCH  /api/v1/organizations/:organization_id/projects/:id
+DELETE /api/v1/organizations/:organization_id/projects/:id
+```
+
+Organization creation calls the existing database function that atomically inserts
+the organization and the authenticated user as its initial active owner. The API
+does not accept an owner user ID, membership user ID, role, plan, or organization
+status as creation input. Pundit checks each operation, and PostgreSQL RLS remains
+the independent row-isolation boundary.
+
+Owners can manage settings and memberships and explicitly transfer ownership. A
+transfer locks the organization row, promotes an active target membership, then
+demotes the current owner to admin in one transaction. The database owner trigger
+protects the final active owner during removals, suspensions, and demotions. Admins
+can update settings and manage member/viewer memberships but cannot grant admin or
+owner privileges. Members and viewers can read organization and membership
+information and cannot make changes. Membership removal changes the membership
+state to `removed`; it does not delete the row.
+
+Organization deletion is an owner-only soft archive that sets the existing
+organization status to `archived`. RLS and context activation then deny access while
+preserving related records and their foreign-key integrity.
+
+## Invitations and projects
+
+Owners may invite admins, members, or viewers. Admins may invite members and
+viewers; they cannot grant administrator or owner privileges. Only owners can
+manage admin invitations. Members and viewers cannot manage invitations. Lists
+include historical invitation states; expired pending invitations are presented
+as expired even if no redemption attempt has yet transitioned the stored row.
+Accepting an invitation requires an authenticated, active, email-verified user
+whose verified address matches the invitation. Redemption uses the existing
+database function to create the membership and consume the invitation atomically,
+so the recipient does not need tenant membership beforehand. Repeated, revoked,
+expired, or invalid tokens return the same generic error.
+
+Invitation tokens are random one-time secrets. PostgreSQL stores an HMAC digest
+for redemption; each invitation expires after seven days, and resending rotates
+the token and starts a new seven-day period. A short-lived authenticated
+ciphertext is stored only until email delivery succeeds. Sidekiq job arguments
+contain organization and invitation IDs only. The job is enqueued after the
+surrounding tenant transaction commits. When it runs, it activates explicit
+tenant context, locks and rechecks the invitation, then clears the ciphertext
+after successful SMTP delivery. Sidekiq's configured
+retry policy retries delivery failures; a repeated job skips already-sent,
+expired, revoked, or accepted invitations. SMTP delivery and the database update
+cannot share a distributed transaction, so a process failure after SMTP accepts
+the message but before the database commit can result in a duplicate email on
+retry. The invitation remains one-time-use either way.
+Action Mailer message logging is disabled because its debug output includes full
+message bodies and secret links. Delivery failures are logged by services and
+jobs using structured events, job IDs/classes, relevant record IDs, and error
+classes only. They do not log email addresses, message content, tokens, or
+exception messages.
+
+Projects are nested under an active organization and every query is additionally
+filtered by PostgreSQL RLS. Owners and admins can create, read, update, and archive
+projects. Members can create and update projects, while viewers can only read.
+Project status changes and soft archival are restricted to owners and admins;
+DELETE archives the record to preserve creator and historical relationships.
+The authenticated membership is always assigned as creator, and the composite
+foreign key prevents linking a project to a membership from another organization.

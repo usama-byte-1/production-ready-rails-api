@@ -5,8 +5,9 @@ module Authentication
     TTL = 30.minutes
 
     def self.issue(user)
-      raw = TokenIssuer.generate_token('pr_')
-      user.password_reset_tokens.create!(token_digest: TokenIssuer.digest_token(raw), expires_at: TTL.from_now)
+      raw = Authentication::TokenIssuer.generate_token('pr_')
+      user.password_reset_tokens.create!(token_digest: Authentication::TokenIssuer.digest_token(raw),
+                                         expires_at: TTL.from_now)
       raw
     end
 
@@ -30,7 +31,7 @@ module Authentication
     end
 
     def self.lock_valid_token(raw_token)
-      token = PasswordResetToken.find_by(token_digest: TokenIssuer.digest_token(raw_token))
+      token = PasswordResetToken.find_by(token_digest: Authentication::TokenIssuer.digest_token(raw_token))
       raise InvalidToken unless token && token.used_at.nil? && token.expires_at.future?
 
       token.lock!
@@ -42,14 +43,14 @@ module Authentication
     def self.apply_password_reset(token, password)
       token.user.update!(password: password)
       token.update!(used_at: Time.current)
-      token.user.sessions.find_each { |session| TokenIssuer.revoke_session(session) }
+      token.user.sessions.find_each { |session| Authentication::TokenIssuer.revoke_session(session) }
       token.user.password_reset_tokens.where(used_at: nil).find_each do |reset_token|
         reset_token.update!(used_at: Time.current)
       end
     end
 
     def self.invalidate(raw_token)
-      token = PasswordResetToken.find_by(token_digest: TokenIssuer.digest_token(raw_token))
+      token = PasswordResetToken.find_by(token_digest: Authentication::TokenIssuer.digest_token(raw_token))
       token&.update!(used_at: Time.current)
     end
     private_class_method :lock_valid_token, :apply_password_reset, :invalidate

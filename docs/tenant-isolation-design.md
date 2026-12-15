@@ -1,7 +1,8 @@
 # Tenant isolation and bootstrap design
 
-This document is the implementation contract for Milestone 2. None of the tables,
-policies, or database functions below are present in Milestone 1.
+This document records the tenant isolation design and application contract.
+PostgreSQL tenant tables, policies, bootstrap functions, transaction-scoped Rails
+context, and organization and membership endpoints use the same database boundary.
 
 ## Roles and trust boundaries
 
@@ -64,23 +65,40 @@ or an unhandled cast path.
 ## User discovery and context activation
 
 Users cannot query `organizations` directly before an organization is active.
-After an access token is authenticated, Rails calls the narrowly scoped
-`app.list_accessible_organizations(user_id)` security-definer function. It returns
-only organizations for which that user has an `active` membership, limited to the
-organization ID, name, and slug needed for selection.
+After authenticating an access token, Rails opens a transaction and sets
+`app.current_user_id` from the verified token subject with transaction-local scope.
+It then calls the narrowly scoped, no-argument
+`app.list_accessible_organizations()` security-definer function. That function reads
+the authenticated user from transaction-local context and returns only active
+organizations for which that user has an `active` membership, limited to the
+organization ID, name, and slug needed for selection. It must not accept an arbitrary
+user ID supplied by the caller.
 
 For a tenant-scoped request, Rails opens the top-level database transaction and
-calls `app.activate_organization_context(user_id, organization_id)`. The function:
+calls `app.activate_organization_context(organization_id)`. The function derives
+the user through `app.current_user_id()` from transaction-local authenticated-user
+context and:
 
-1. verifies an active membership while bypassing normal tenant-table RLS only
+1. verifies the user is active and email-verified, the organization is active, and
+   the user's membership is active while bypassing normal tenant-table RLS only
    inside the controlled function;
-2. sets `app.current_user_id`, `app.current_organization_id`, and
-   `app.context_kind = 'request'` with `set_config(..., true)`;
-3. raises when the membership does not exist or is not active.
+2. sets `app.current_organization_id` and `app.context_kind = 'request'` with
+   `set_config(..., true)`; and
+3. returns the authenticated user's membership identity, role, and state.
 
 All tenant reads and writes then occur in that same transaction. The `true` flag
 makes settings transaction-local, so checkout reuse cannot leak a previous tenant
-into another request. Tenant data must not be queried before this function succeeds.
+into another request. Rails stores the authenticated user in `Current.user` after
+token validation; organization and membership are set only for the scoped block and
+all `Current` attributes reset at request completion. Tenant data must not be queried
+before this function succeeds.
+
+`TenantContext` owns these scopes. It uses a `requires_new` Active Record transaction
+so a request scope nests safely in transactional tests and caller transactions. It
+captures prior GUC values, clears stale values before starting, and restores the
+previous values in `ensure`; at the end of a top-level scope it also issues `RESET`
+for each custom setting on the checked-out connection. This explicit cleanup covers
+savepoint release, rollback, exceptions, and connection-pool reuse.
 
 ## Organization creation
 
@@ -93,17 +111,45 @@ Authenticated creation is performed only by
 4. inserts the organization; and
 5. inserts the requesting user's `active` `owner` membership.
 
-It returns the organization identifier after both inserts succeed. Direct runtime
-inserts into `organizations` are not a supported bootstrap path. The function is
+It also requires the user to be active and have a verified email address. It returns
+the organization identifier after both inserts succeed. Direct runtime inserts into
+`organizations` are not a supported bootstrap path. The function is
 owned by `app_security_definer`, has no dynamic SQL, and has execute permission only
 for `app_runtime`.
+
+The organizations API calls this operation with the identity already established
+by bearer authentication. It does not take an owner ID or membership attributes
+from the request. Once creation succeeds, it activates the new organization before
+loading the response.
+
+## Organization and membership authorization
+
+Every scoped API route first activates the requested organization with
+`TenantContext`. The activation function verifies an active organization, active
+verified user, and active membership before any tenant-owned model query runs.
+Pundit then applies role rules at the request boundary, while RLS independently
+limits the rows visible to `app_runtime`.
+
+Owners can update organization settings and manage memberships. They use a separate
+ownership-transfer operation; direct role updates cannot assign `owner`. Admins can
+update settings and manage only member/viewer memberships, and can assign only those
+two roles. Members and viewers can read organization and membership information.
+Membership suspension and removal are state changes, not row deletion. PostgreSQL's
+last-active-owner trigger remains the final guard against removing or demoting the
+last active owner. Ownership transfer locks the organization row and promotes the
+target before demoting the current owner in one transaction.
+
+Owner deletion is a soft archive using the existing `archived` status. The database
+retains the organization and related rows for integrity, and activation and
+discovery exclude archived organizations.
 
 ## Invitation redemption
 
 An invitation recipient has no membership before redemption, so direct tenant
 access cannot be used. After authenticating a user, Rails computes the invitation
 token digest and calls `app.redeem_organization_invitation(user_id, token_digest)`.
-The controlled function locks the matching invitation row and atomically verifies:
+The controlled function locks the matching invitation row and atomically verifies
+that the user is active with a verified email address, then checks:
 
 - the invitation is `pending`;
 - it has not expired or been revoked;
@@ -114,7 +160,15 @@ The controlled function locks the matching invitation row and atomically verifie
 It creates or reactivates the membership as `active`, records `accepted_at`, changes
 the invitation status to `accepted`, and returns the organization ID. A concurrent
 second redemption waits on the row lock and then fails because the invitation is no
-longer pending. Raw invitation tokens are never persisted.
+longer pending. An expired pending invitation is changed to `expired` and redemption
+returns no organization; this update commits normally. A new invitation for the same
+organization and email expires any older stale pending invitation before insertion.
+The raw invitation token is never stored in plaintext or passed in Sidekiq job
+arguments. Until delivery succeeds, the delivery service stores authenticated
+ciphertext in the invitation row so retries can resend the same pending token;
+the job clears it after delivery. A database CHECK constraint requires
+`accepted_at` only for accepted invitations and `revoked_at` only for revoked ones;
+pending and expired invitations have neither timestamp.
 
 ## Authentication persistence and refresh safety
 
@@ -150,17 +204,20 @@ CHECK (state IN ('active', 'suspended', 'removed'))
 ```
 
 `organization_invitations` has states `pending`, `accepted`, `revoked`, and
-`expired`; pending invitations expire after seven days. A partial unique index
+`expired`; invitations carry an `expires_at` deadline. A partial unique index
 prevents duplicate pending invitations for the same normalized email and
-organization.
+organization. Expired pending rows are transitioned to `expired` during redemption
+or before a replacement invitation is inserted.
 
 Every tenant-to-tenant reference includes the organization ID. For example,
 `projects(organization_id, created_by_membership_id)` references
 `memberships(organization_id, id)`, relying on the second membership unique
 constraint. This prevents cross-organization references at the database layer.
 The same composite-FK pattern applies to invitations, audit actors, and future
-tenant-owned relationships. A deferred constraint trigger prevents removal or
-demotion of an organization's final active owner.
+tenant-owned relationships. A constraint trigger serializes active-owner removals
+on the organization row before checking that another active owner remains. This
+prevents concurrent removals from both observing another owner and leaving the
+organization without one.
 
 ## Jobs
 
@@ -169,11 +226,25 @@ transaction and calls a dedicated context-activation function before loading ten
 records. The context uses `app.context_kind = 'job'`. Global jobs do not touch
 tenant-owned tables.
 
-Tenant jobs are idempotent through unique database keys and transactional state
-transitions. Sidekiq owns retries; application jobs do not layer Active Job
-`retry_on` on top. Transient errors use bounded Sidekiq retries (initially ten),
-permanent errors are logged and discarded, and exhausted work reaches the Dead set
-for alerting and controlled replay.
+Sidekiq owns retries; application jobs do not layer Active Job `retry_on` on top.
+`SIDEKIQ_MAX_RETRIES` defaults to ten, using Sidekiq's exponential retry schedule.
+Transient delivery and database errors are re-raised with sanitized messages;
+exhausted work reaches the Dead set for review and controlled replay. Missing or
+inactive resources and invalid encrypted invitation-token data are permanent
+outcomes and are skipped or logged for operator investigation without retrying.
+Invitation delivery uses a row lock and persisted delivery state to suppress
+concurrent and repeated sends. Once Sidekiq accepts a job, retry attempts are
+at-least-once; SMTP delivery cannot be atomic with the database update, so it may
+send a duplicate if SMTP accepts before a process failure. The invitation token
+remains one-time-use. Job logs
+include job ID/class and relevant IDs only, never email addresses, tokens, message
+bodies, or exception messages. Enqueue is registered after the database commit,
+leaving a small commit-to-Redis failure window where the email is not dispatched.
+An authorized organization manager can recover by resending a pending invitation;
+this rotates its token and enqueues a new job. Verification mail has the equivalent
+user-requested resend path. These flows use explicit resend recovery rather than a
+transactional outbox; they do not promise automatic eventual delivery if the
+original enqueue is lost.
 
 ## Required isolation tests
 

@@ -4,8 +4,11 @@ module Api
   module V1
     class AuthenticationController < ApplicationController
       include AuthenticationRateLimiting
+      include AuthenticatedBearer
 
-      before_action :authenticate_bearer!, only: %i[me logout]
+      skip_around_action :authenticate_bearer!, only: %i[
+        register login refresh request_password_reset reset_password
+      ]
       before_action :enforce_registration_rate_limit, only: :register
       before_action :enforce_login_rate_limit, only: :login
       before_action :enforce_password_reset_rate_limit, only: :request_password_reset
@@ -33,7 +36,7 @@ module Api
       end
 
       def me
-        render json: { id: current_user.id, email: current_user.email }
+        render json: { id: Current.user.id, email: Current.user.email }
       end
 
       def logout
@@ -62,7 +65,7 @@ module Api
 
       private
 
-      attr_reader :current_user, :current_session_id
+      attr_reader :current_session_id
 
       def normalized_email
         params.require(:email).to_s.strip.downcase
@@ -93,15 +96,6 @@ module Api
       rescue StandardError => e
         Rails.logger.error(event: 'email_verification_enqueue_failed', error_class: e.class.name)
         false
-      end
-
-      def authenticate_bearer!
-        scheme, token = request.headers['Authorization'].to_s.split(' ', 2)
-        @current_user = Authentication::TokenIssuer.authenticate(token) if scheme == 'Bearer' && token
-        if @current_user
-          @current_session_id = AccessToken.find_by(token_digest: Authentication::TokenIssuer.digest_token(token))&.session_id
-        end
-        render json: { error: 'unauthorized' }, status: :unauthorized unless @current_user
       end
 
       def bearer_token

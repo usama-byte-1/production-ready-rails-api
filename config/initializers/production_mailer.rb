@@ -15,6 +15,13 @@ if Rails.env.production?
 
   Rails.application.config.x.auth.email_verification_url = verification_url.to_s
 
+  invitation_url = URI.parse(ENV.fetch('INVITATION_ACCEPTANCE_URL'))
+  unless invitation_url.is_a?(URI::HTTPS) && invitation_url.host.present? && invitation_url.userinfo.nil?
+    raise ArgumentError, 'INVITATION_ACCEPTANCE_URL must be an HTTPS URL without credentials'
+  end
+
+  Rails.application.config.x.auth.invitation_acceptance_url = invitation_url.to_s
+
   ActionMailer::Base.delivery_method = :smtp
   ActionMailer::Base.raise_delivery_errors = true
   ActionMailer::Base.default(from: ENV.fetch('MAIL_FROM'))

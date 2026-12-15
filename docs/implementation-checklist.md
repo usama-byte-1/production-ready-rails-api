@@ -39,14 +39,22 @@
 ## Milestone 4 — API and authorization vertical slice
 
 - [x] Implement opaque bearer authentication and password reset
-- [ ] Implement organization discovery, selection, membership management, and invitations
-- [ ] Implement Pundit policies and tenant-scoped project CRUD
+- [x] Implement authenticated organization discovery, creation, settings, and details
+- [x] Implement membership read/update/suspend/remove APIs with role-based Pundit policies
+- [x] Add explicit transaction-safe ownership transfer and final-owner protection
+- [x] Implement invitation lifecycle endpoints with role-limited invitation management
+- [x] Redeem invitations atomically for authenticated verified non-members
+- [x] Deliver invitation email through tenant-aware, idempotent Sidekiq jobs
+- [x] Implement tenant-scoped project CRUD and project-specific Pundit policies
 - [ ] Add consistent API errors, pagination, filtering, and request IDs
-- [ ] Write request, policy, database-constraint, and RLS integration specs
+- [x] Write organization/membership request and policy specs plus app_runtime RLS coverage
+- [x] Add project request, policy, database-constraint, and RLS integration specs
 
 ## Milestone 5 — asynchronous work and hardening
 
-- [ ] Add tenant-aware, idempotent Sidekiq jobs and invitation delivery
-- [ ] Add structured logging, monitoring hooks, and Dead-set procedures
+- [x] Review existing global and tenant-aware Sidekiq jobs and require explicit tenant identifiers
+- [x] Add structured job outcome logging and document Sidekiq retry and Dead-set handling
+- [x] Test tenant context cleanup, stale resources, transient and permanent failures, and duplicate execution
+- [ ] Add monitoring hooks, Dead-set operational runbook, and future tenant-job patterns as workflows require
 - [ ] Add rate limiting, audit events, operational runbooks, and OpenAPI documentation
 - [ ] Review query plans, tenant indexes, backup/restore, and security controls

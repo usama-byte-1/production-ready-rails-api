@@ -4,7 +4,7 @@ require 'rails_helper'
 
 RSpec.describe 'Authentication API', type: :request do
   it 'registers without issuing credentials before email verification' do
-    email = "person-#{SecureRandom.hex(6)}@example.test"
+    email = "person-#{SecureRandom.uuid}@example.test"
     password = 'correct horse battery'
     ActionMailer::Base.deliveries.clear
     enqueued_user_id = nil
@@ -24,6 +24,8 @@ RSpec.describe 'Authentication API', type: :request do
                                env: { 'REMOTE_ADDR' => unique_ip }
     expect(response).to have_http_status(:unauthorized)
     expect(response.parsed_body).to eq('error' => 'invalid_credentials')
+  ensure
+    User.where(email: email).delete_all if email
   end
 
   it 'allows login after successful email verification' do
@@ -108,6 +110,45 @@ RSpec.describe 'Authentication API', type: :request do
 
     get '/api/v1/auth/me', headers: { 'Authorization' => "Bearer #{access_token}" }
     expect(response).to have_http_status(:ok)
+  end
+
+  it 'establishes context only for valid verified access tokens and clears it after each request' do
+    user = create_verified_user("context-auth-#{SecureRandom.hex(6)}@example.test")
+    access_token = Authentication::TokenIssuer.issue(user).fetch(:access_token)
+    observations = []
+
+    get '/api/v1/auth/me', headers: { 'Authorization' => "Bearer #{access_token}" }
+    observations << [response.status, response.parsed_body, Current.user,
+                     ActiveRecord::Base.connection.select_value('SELECT app.current_user_id()')]
+
+    user.update!(status: 'inactive')
+    get '/api/v1/auth/me', headers: { 'Authorization' => "Bearer #{access_token}" }
+    observations << [response.status, response.parsed_body, Current.user,
+                     ActiveRecord::Base.connection.select_value('SELECT app.current_user_id()')]
+
+    user.update!(status: 'active', email_verified_at: nil)
+    get '/api/v1/auth/me', headers: { 'Authorization' => "Bearer #{access_token}" }
+    observations << [response.status, response.parsed_body, Current.user,
+                     ActiveRecord::Base.connection.select_value('SELECT app.current_user_id()')]
+
+    user.update!(email_verified_at: Time.current)
+    access_record = AccessToken.find_by!(token_digest: Authentication::TokenIssuer.digest_token(access_token))
+    access_record.update!(expires_at: 1.second.ago)
+    get '/api/v1/auth/me', headers: { 'Authorization' => "Bearer #{access_token}" }
+    observations << [response.status, response.parsed_body, Current.user,
+                     ActiveRecord::Base.connection.select_value('SELECT app.current_user_id()')]
+
+    get '/api/v1/auth/me', headers: { 'Authorization' => 'Bearer at_invalid-token' }
+    observations << [response.status, response.parsed_body, Current.user,
+                     ActiveRecord::Base.connection.select_value('SELECT app.current_user_id()')]
+
+    expect(observations).to eq([
+                                 [200, { 'id' => user.id, 'email' => user.email }, nil, nil],
+                                 [401, { 'error' => 'unauthorized' }, nil, nil],
+                                 [401, { 'error' => 'unauthorized' }, nil, nil],
+                                 [401, { 'error' => 'unauthorized' }, nil, nil],
+                                 [401, { 'error' => 'unauthorized' }, nil, nil]
+                               ])
   end
 
   it 'logout revokes the access token family' do
