@@ -29,15 +29,20 @@ module TenantContext
   def self.with_job_organization(organization_id, &block)
     DatabaseScope.with do |connection|
       DatabaseScope.clear(connection)
-      DatabaseScope.call_job_activation(connection, organization_id)
+      activate_job_context(connection, organization_id)
       organization = Organization.find(organization_id)
       Current.set(user: nil, organization: organization, membership: nil, &block)
     end
+  end
+
+  def self.activate_job_context(connection, organization_id)
+    DatabaseScope.call_job_activation(connection, organization_id)
   rescue ActiveRecord::StatementInvalid => e
-    raise OrganizationAccessDenied if e.cause.is_a?(PG::InsufficientPrivilege)
+    raise OrganizationAccessDenied if organization_access_denied?(e)
 
     raise
   end
+  private_class_method :activate_job_context
 
   def self.with_organization_context(organization_id, &block)
     DatabaseScope.with do |connection|

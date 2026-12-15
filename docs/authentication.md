@@ -28,6 +28,16 @@ to be an HTTPS URL with a host and no embedded credentials. The frontend reads
 the token from the URL fragment and submits it to
 `POST /api/v1/auth/email-verification/confirm`.
 
+Sidekiq performs up to ten retries by default using its exponential retry
+schedule; `SIDEKIQ_MAX_RETRIES` configures that limit. Exhausted jobs move to the
+Dead set for review and controlled replay. Job logs include identifiers, event,
+and exception class only, never the token, email address, message body, or
+exception message. Delivery is retryable but does not guarantee exactly-once
+SMTP delivery. The job is enqueued after the account transaction commits; a
+process crash between commit and enqueue can leave the email undispatched. The
+user can recover by requesting verification delivery again. This flow uses that
+resend path instead of a transactional outbox.
+
 ## Rate limits and error behavior
 
 Redis-backed limits apply to registration and resend requests (10 per IP per 15

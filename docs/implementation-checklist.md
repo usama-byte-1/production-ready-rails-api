@@ -52,7 +52,9 @@
 
 ## Milestone 5 — asynchronous work and hardening
 
-- [ ] Expand tenant-aware job patterns to future asynchronous workflows
-- [ ] Add structured logging, monitoring hooks, and Dead-set procedures
+- [x] Review existing global and tenant-aware Sidekiq jobs and require explicit tenant identifiers
+- [x] Add structured job outcome logging and document Sidekiq retry and Dead-set handling
+- [x] Test tenant context cleanup, stale resources, transient and permanent failures, and duplicate execution
+- [ ] Add monitoring hooks, Dead-set operational runbook, and future tenant-job patterns as workflows require
 - [ ] Add rate limiting, audit events, operational runbooks, and OpenAPI documentation
 - [ ] Review query plans, tenant indexes, backup/restore, and security controls

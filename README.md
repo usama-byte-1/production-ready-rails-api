@@ -59,6 +59,17 @@ placed in URL fragments so browsers do not send them in HTTP requests or referre
 headers. Production rejects non-HTTPS URLs. The frontend must read the token and
 submit it to the corresponding confirmation endpoint.
 
+Sidekiq uses `SIDEKIQ_MAX_RETRIES` (10 by default) with its exponential retry
+schedule. Jobs that exhaust retries move to Sidekiq's Dead set for review and
+controlled replay. Development and test use the in-memory mail adapter. Job
+retry and failure handling are documented in
+[docs/tenant-isolation-design.md](docs/tenant-isolation-design.md#jobs).
+Enqueueing occurs after the database commit, so a process crash in that small
+window can leave an email undispatched. Pending invitations can be resent by an
+authorized organization manager, and users can request another verification email;
+those flows are the recovery path. Delivery dispatch is not backed by a
+transactional outbox.
+
 `GET /health` returns a database-independent liveness response.
 
 ## Database security model
@@ -215,7 +226,9 @@ the message but before the database commit can result in a duplicate email on
 retry. The invitation remains one-time-use either way.
 Action Mailer message logging is disabled because its debug output includes full
 message bodies and secret links. Delivery failures are logged by services and
-jobs using event names, record IDs, and error classes only.
+jobs using structured events, job IDs/classes, relevant record IDs, and error
+classes only. They do not log email addresses, message content, tokens, or
+exception messages.
 
 Projects are nested under an active organization and every query is additionally
 filtered by PostgreSQL RLS. Owners and admins can create, read, update, and archive

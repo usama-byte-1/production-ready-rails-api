@@ -226,11 +226,25 @@ transaction and calls a dedicated context-activation function before loading ten
 records. The context uses `app.context_kind = 'job'`. Global jobs do not touch
 tenant-owned tables.
 
-Tenant jobs are idempotent through unique database keys and transactional state
-transitions. Sidekiq owns retries; application jobs do not layer Active Job
-`retry_on` on top. Transient errors use bounded Sidekiq retries (initially ten),
-permanent errors are logged and discarded, and exhausted work reaches the Dead set
-for alerting and controlled replay.
+Sidekiq owns retries; application jobs do not layer Active Job `retry_on` on top.
+`SIDEKIQ_MAX_RETRIES` defaults to ten, using Sidekiq's exponential retry schedule.
+Transient delivery and database errors are re-raised with sanitized messages;
+exhausted work reaches the Dead set for review and controlled replay. Missing or
+inactive resources and invalid encrypted invitation-token data are permanent
+outcomes and are skipped or logged for operator investigation without retrying.
+Invitation delivery uses a row lock and persisted delivery state to suppress
+concurrent and repeated sends. Once Sidekiq accepts a job, retry attempts are
+at-least-once; SMTP delivery cannot be atomic with the database update, so it may
+send a duplicate if SMTP accepts before a process failure. The invitation token
+remains one-time-use. Job logs
+include job ID/class and relevant IDs only, never email addresses, tokens, message
+bodies, or exception messages. Enqueue is registered after the database commit,
+leaving a small commit-to-Redis failure window where the email is not dispatched.
+An authorized organization manager can recover by resending a pending invitation;
+this rotates its token and enqueues a new job. Verification mail has the equivalent
+user-requested resend path. These flows use explicit resend recovery rather than a
+transactional outbox; they do not promise automatic eventual delivery if the
+original enqueue is lost.
 
 ## Required isolation tests
 
