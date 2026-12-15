@@ -163,7 +163,10 @@ second redemption waits on the row lock and then fails because the invitation is
 longer pending. An expired pending invitation is changed to `expired` and redemption
 returns no organization; this update commits normally. A new invitation for the same
 organization and email expires any older stale pending invitation before insertion.
-Raw invitation tokens are never persisted. A database CHECK constraint requires
+The raw invitation token is never stored in plaintext or passed in Sidekiq job
+arguments. Until delivery succeeds, the delivery service stores authenticated
+ciphertext in the invitation row so retries can resend the same pending token;
+the job clears it after delivery. A database CHECK constraint requires
 `accepted_at` only for accepted invitations and `revoked_at` only for revoked ones;
 pending and expired invitations have neither timestamp.
 

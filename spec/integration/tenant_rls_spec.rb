@@ -132,6 +132,50 @@ RSpec.describe 'PostgreSQL tenant isolation' do
     connection.exec('ROLLBACK TO SAVEPOINT archived_organization_activation')
   end
 
+  it 'blocks cross-tenant invitation access and preserves composite creator and inviter foreign keys' do
+    first_user_id = create_user
+    first_organization_id = create_organization(first_user_id, 'invitation-rls-first')
+    second_user_id = create_user
+    second_organization_id = create_organization(second_user_id, 'invitation-rls-second')
+    second_membership_id = membership_id(second_organization_id, second_user_id)
+    second_digest = SecureRandom.random_bytes(32).unpack1('H*')
+    activate_context(second_user_id, second_organization_id)
+    insert_invitation(organization_id: second_organization_id, inviter_membership_id: second_membership_id,
+                      email: "cross-tenant-#{SecureRandom.hex(4)}@example.test", digest: second_digest,
+                      expires_at: 1.day.from_now)
+    activate_context(first_user_id, first_organization_id)
+
+    expect(connection.exec_params('SELECT id FROM organization_invitations WHERE organization_id = $1',
+                                  [second_organization_id]).ntuples).to eq(0)
+    connection.exec('SAVEPOINT cross_tenant_invitation_insert')
+    expect do
+      insert_invitation(organization_id: second_organization_id, inviter_membership_id: second_membership_id,
+                        email: "blocked-#{SecureRandom.hex(4)}@example.test",
+                        digest: SecureRandom.random_bytes(32).unpack1('H*'), expires_at: 1.day.from_now)
+    end.to raise_error(PG::Error)
+    connection.exec('ROLLBACK TO SAVEPOINT cross_tenant_invitation_insert')
+
+    connection.exec('SAVEPOINT mismatched_project_creator')
+    expect do
+      connection.exec_params(
+        <<~SQL.squish,
+          INSERT INTO projects (organization_id, created_by_membership_id, name, created_at, updated_at)
+          VALUES ($1, $2, 'invalid creator', now(), now())
+        SQL
+        [first_organization_id, second_membership_id]
+      )
+    end.to raise_error(PG::ForeignKeyViolation)
+    connection.exec('ROLLBACK TO SAVEPOINT mismatched_project_creator')
+
+    connection.exec('SAVEPOINT mismatched_inviter_membership')
+    expect do
+      insert_invitation(organization_id: first_organization_id, inviter_membership_id: second_membership_id,
+                        email: "invalid-inviter-#{SecureRandom.hex(4)}@example.test",
+                        digest: SecureRandom.random_bytes(32).unpack1('H*'), expires_at: 1.day.from_now)
+    end.to raise_error(PG::ForeignKeyViolation)
+    connection.exec('ROLLBACK TO SAVEPOINT mismatched_inviter_membership')
+  end
+
   it 'discovers organizations from the authenticated transaction context without a user argument' do
     user_id = create_user
     first_organization_id = create_organization(user_id, 'discovery-first')

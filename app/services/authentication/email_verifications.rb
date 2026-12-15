@@ -10,8 +10,8 @@ module Authentication
         user = User.lock.find(user.id)
         next if user.status != 'active' || user.email_verified_at?
 
-        raw_token = TokenIssuer.generate_token('ev_')
-        user.email_verification_tokens.create!(token_digest: TokenIssuer.digest_token(raw_token),
+        raw_token = Authentication::TokenIssuer.generate_token('ev_')
+        user.email_verification_tokens.create!(token_digest: Authentication::TokenIssuer.digest_token(raw_token),
                                                expires_at: TTL.from_now)
       end
       raw_token
@@ -43,14 +43,15 @@ module Authentication
     end
 
     def self.invalidate(raw_token)
-      token = EmailVerificationToken.find_by(token_digest: TokenIssuer.digest_token(raw_token))
+      token = EmailVerificationToken.find_by(token_digest: Authentication::TokenIssuer.digest_token(raw_token))
       token&.update!(used_at: Time.current)
     end
 
     private_class_method :invalidate
 
     def self.find_token(raw_token)
-      EmailVerificationToken.find_by(token_digest: TokenIssuer.digest_token(raw_token)) || raise(InvalidToken)
+      digest = Authentication::TokenIssuer.digest_token(raw_token)
+      EmailVerificationToken.find_by(token_digest: digest) || raise(InvalidToken)
     end
 
     def self.verify_token!(token, user)
